@@ -120,8 +120,8 @@ work. It updates by itself when the app syncs.
 - **Day**: Milk (feeds, mL), Sleep (total, night and naps) and Diapers (wet,
   poopy) for the day, milk and sleep with their % of a usual day (the last 14
   days); on today also the next feed and sleep. Next to them the day's
-  timeline from midnight: a row of notes (with their text) and photos, one row
-  for sleep and one for feeds, with what was logged and, on today, the
+  timeline from midnight, one row for sleep and one for feeds, with what was
+  logged and, on today, the
   predictions until 16 hours from now (the next window pale, later predictions
   as their likely times). Below it the day's log, as on the Journal tab, showing
   notes and photos; "Show all entries" unfolds the feeds, sleeps and diapers.

@@ -4,7 +4,7 @@
 // 14 days; on today also the next predicted feed and sleep). Left: the day's
 // timeline from midnight, one row for sleep and one for feeds, with what was
 // logged and, on today, the predictions after now (to now + 16 h); below it the
-// day's log: every entry (notes, sleeps, feeds, diapers) with an add box on top,
+// day's log: every entry (notes and photos; feeds, sleeps, diapers folded) with an add box on top,
 // editing and deleting (the <junior-journal> component, as on the Journal tab), to add
 // one. Data: babylog/day; writes: babylog/comment/add|update|delete.
 
@@ -145,7 +145,7 @@ class DayTab extends JuniorTab {
 }
 
 function legendHtml(today) {
-  const items = [["Sleep", C.sleep], ["Bottle", C.bottle], ["Breast", C.feed], ["Wet", C.wet], ["Poopy", C.poopy], ["Note", C.note], ["Photo", "#6fa8dc"]];
+  const items = [["Sleep", C.sleep], ["Bottle", C.bottle], ["Breast", C.feed], ["Wet", C.wet], ["Poopy", C.poopy]];
   if (today) items.push(["Predicted", "color-mix(in srgb, var(--secondary-text-color) 35%, transparent)"]);
   return `<div class="legend">${items.map(([n, c]) => `<span><i style="background:${c}"></i>${esc(n)}</span>`).join("")}</div>`;
 }
@@ -154,19 +154,19 @@ function legendHtml(today) {
 
 /**
  * Two rows, Sleep and Feeds, from local midnight: logged entries as solid bars
- * (diapers and journal entries as markers under the rows), then on today the
+ * (diapers as markers under the rows), then on today the
  * predictions: a pale window and a mark at the likely time; a predicted sleep
  * is a lighter bar from its likely start to its likely end.
  */
 function timeline(d, lang, width = 760) {
-  const W = width, L = W < 500 ? 44 : 56, R = 10, T = 24, rowH = 30, gap = 8, markH = 20, noteH = 26;
+  const W = width, L = W < 500 ? 44 : 56, R = 10, T = 24, rowH = 30, gap = 8, markH = 20;
   const span = d.forecast ? Math.max(1440, (new Date(d.forecast.end) - new Date(d.forecast.start)) / 60000) : 1440;
-  const H = T + noteH + gap + 2 * (rowH + gap) + markH;
+  const H = T + 2 * (rowH + gap) + markH;
   const x = (min) => L + (Math.min(Math.max(min, 0), span) / span) * (W - L - R);
   const origin = d.forecast ? new Date(d.forecast.start).getTime() : null;
   const m = (iso) => (new Date(iso).getTime() - origin) / 60000;
-  // A notes row on top (notes with their text, photos), then sleep and feeds.
-  const rows = { notes: T, sleep: T + noteH + gap, feed: T + noteH + gap + rowH + gap };
+  // Sleep and feeds (notes and photos are in the log below).
+  const rows = { sleep: T, feed: T + rowH + gap };
   const mk = rows.feed + rowH + gap;
   const nowMin = d.today ? (origin != null ? m(d.now) : null) : null;
   let svg = "";
@@ -193,27 +193,6 @@ function timeline(d, lang, width = 760) {
     svg += `<rect x="${L}" y="${y}" width="${W - L - R}" height="${rowH}" rx="6" class="rowbg"/>`;
     svg += `<text x="${L - 10}" y="${y + rowH / 2 + 4}" class="ylab">${name}</text>`;
   }
-  svg += `<text x="${L - 10}" y="${rows.notes + noteH / 2 + 4}" class="ylab">Notes</text>`;
-  // Notes: a pin and as much of the text as fits before the next one; photos: a small picture mark.
-  const pins = d.day.events.filter((e) => e.kind === "comment" || e.kind === "photo").sort((a, b) => a.minute - b.minute);
-  pins.forEach((e, i) => {
-    const cx = x(e.minute), cy = rows.notes + noteH / 2;
-    const nextX = i + 1 < pins.length ? x(pins[i + 1].minute) : W - R;
-    const tip = `${clockOf(e.minute)} ${e.kind === "photo" ? `Photo${e.comment ? `: ${e.comment}` : ""}` : e.comment ?? ""}`;
-    if (e.kind === "photo") {
-      svg += `<g class="pin"><rect x="${cx - 8}" y="${cy - 7}" width="16" height="13" rx="3" fill="#6fa8dc"/>
-        <circle cx="${cx}" cy="${cy - 0.5}" r="3.3" fill="var(--card-background-color, white)"/><title>${esc(tip)}</title></g>`;
-    } else {
-      svg += `<g class="pin"><circle cx="${cx}" cy="${cy}" r="7" fill="${C.note}"/><path d="M${cx - 3},${cy - 1} h6 M${cx - 3},${cy + 2} h4" class="pinline"/><title>${esc(tip)}</title></g>`;
-    }
-    const room = nextX - cx - 18;
-    const text = e.kind === "photo" ? e.comment ?? "" : e.comment ?? "";
-    if (room > 30 && text) {
-      const fit = Math.floor(room / 6.6);
-      const shown = text.length > fit ? `${text.slice(0, Math.max(fit - 1, 1)).trimEnd()}…` : text;
-      svg += `<text x="${cx + 11}" y="${cy + 4}" class="notelab">${esc(shown.replace(/\s+/g, " "))}<title>${esc(tip)}</title></text>`;
-    }
-  });
 
   // Logged.
   for (const s of d.day.segments) {
@@ -316,9 +295,6 @@ const STYLE = `
   .tilewrap:not(:has(.next)) ha-card { border-radius:var(--ha-card-border-radius,12px); }
   line.midnight { stroke:var(--secondary-text-color); stroke-dasharray:3 3; }
   .upcoming { display:flex; flex-wrap:wrap; gap:6px 16px; margin-top:10px; font-size:13px; color:var(--secondary-text-color); }
-  .notelab { fill:var(--primary-text-color); font-size:12px; font-weight:500; }
-  .pinline { stroke:#5c4a14; stroke-width:1.4; stroke-linecap:round; }
-  .pin { cursor:default; }
   .upcoming span { display:inline-flex; align-items:center; gap:6px; }
   .upcoming i { width:10px; height:10px; border-radius:3px; display:inline-block; }
   .upcoming b { color:var(--primary-text-color); font-weight:500; }
