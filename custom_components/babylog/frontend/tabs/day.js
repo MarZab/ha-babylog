@@ -286,7 +286,7 @@ function timeline(d, lang, width = 760) {
     const h = sleep ? rowH - 8 : rowH - 14;
     const color = sleep ? C.sleep : C[s.type] ?? C.feed;
     const tip = `${sleep ? "Sleep" : s.type === "bottle" ? "Bottle" : "Breast"} ${clockOf(s.start)}–${s.active ? "now" : clockOf(s.end)} (${hm(end - s.start)})${s.amount_ml ? `, ${s.amount_ml} mL` : ""}`;
-    svg += `<rect x="${x(s.start)}" y="${y + (rowH - h) / 2}" width="${Math.max(x(end) - x(s.start), 3)}" height="${h}" rx="1.5" fill="${color}"><title>${esc(tip)}</title></rect>`;
+    svg += `<rect x="${x(s.start)}" y="${y + (rowH - h) / 2}" width="${Math.max(x(end) - x(s.start), 3)}" height="${h}" rx="1" fill="${color}"><title>${esc(tip)}</title></rect>`;
   }
   for (const e of d.day.events) {
     const cx = x(e.minute);
@@ -301,7 +301,7 @@ function timeline(d, lang, width = 760) {
     const events = d.forecast.events;
     const pale = (e, y, color) => {
       const a = x(m(e.earliest)), b = x(m(e.latest));
-      return `<rect x="${a}" y="${y + 3}" width="${Math.max(b - a, 4)}" height="${rowH - 6}" rx="1.5" fill="${color}" fill-opacity=".16" stroke="${color}" stroke-opacity=".45" stroke-dasharray="4 3"/>`;
+      return `<rect x="${a}" y="${y + 3}" width="${Math.max(b - a, 4)}" height="${rowH - 6}" rx="1" fill="${color}" fill-opacity=".16" stroke="${color}" stroke-opacity=".45" stroke-dasharray="4 3"/>`;
     };
     const mark = (e, y, color, text) =>
       `<rect x="${x(m(e.likely)) - 2}" y="${y + 1}" width="4" height="${rowH - 2}" rx="1" fill="${color}"><title>${esc(`${text} ~${timeOf(e.likely, lang)} (${timeOf(e.earliest, lang)}–${timeOf(e.latest, lang)}): ${e.basis}`)}</title></rect>`;
@@ -324,7 +324,7 @@ function timeline(d, lang, width = 760) {
         sleepWindow = false;
         if (sleepStart) {
           const a = x(m(sleepStart.likely)), b = x(m(e.likely));
-          svg += `<rect x="${a}" y="${rows.sleep + 9}" width="${Math.max(b - a, 3)}" height="${rowH - 18}" rx="1.5" fill="${C.sleep}" fill-opacity=".55"/>`;
+          svg += `<rect x="${a}" y="${rows.sleep + 9}" width="${Math.max(b - a, 3)}" height="${rowH - 18}" rx="1" fill="${C.sleep}" fill-opacity=".55"/>`;
         }
         svg += mark(e, rows.sleep, C.night, e.kind === "morning" ? "Up for the day" : "Wakes");
         sleepStart = null;
@@ -333,7 +333,7 @@ function timeline(d, lang, width = 760) {
     // Still asleep at the end of the range.
     if (sleepStart) {
       const a = x(m(sleepStart.likely));
-      svg += `<rect x="${a}" y="${rows.sleep + 9}" width="${Math.max(x(span) - a, 3)}" height="${rowH - 18}" rx="1.5" fill="${C.sleep}" fill-opacity=".55"/>`;
+      svg += `<rect x="${a}" y="${rows.sleep + 9}" width="${Math.max(x(span) - a, 3)}" height="${rowH - 18}" rx="1" fill="${C.sleep}" fill-opacity=".55"/>`;
     }
   }
   if (nowMin != null) svg += `<line x1="${x(nowMin)}" x2="${x(nowMin)}" y1="${T - 6}" y2="${mk + 14}" class="now"/>`;

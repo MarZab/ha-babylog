@@ -221,7 +221,7 @@ class RhythmTab extends JuniorTab {
           parts.push([cuts[i], cuts[i + 1], mid < ne || mid >= ns]);
         }
         sleeps += `<g class="${sg.active ? "active" : ""}"><title>${esc(tip)}</title>${parts
-          .map(([a, b, night]) => `<rect x="${pct(a)}" ${lane(LANE.main)} width="${width(a, b)}" fill="${night ? C.night : C.sleep}"/>`)
+          .map(([a, b, night]) => `<rect x="${pct(a)}" ${lane(LANE.main)} width="${width(a, b)}" rx="1" fill="${night ? C.night : C.sleep}"/>`)
           .join("")}</g>`;
       } else {
         // Every feed in the bottle colour; a breast feed carries its side (L, R, B).
