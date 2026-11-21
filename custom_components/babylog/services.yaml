@@ -46,6 +46,10 @@ export:
       default: false
       selector:
         boolean:
+    all_versions:
+      default: false
+      selector:
+        boolean:
 stats:
   fields:
     baby_id:

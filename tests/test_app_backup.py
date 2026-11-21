@@ -35,7 +35,7 @@ async def test_export_with_deleted_then_import_keeps_soft_deletes(
     await target.async_open()
     try:
         result = await async_import(target, backup, None, "merge")
-        assert result == {"baby_id": BABY, "imported": 3, "updated": 0, "unchanged": 0, "skipped": 0, "deleted": 0}
+        assert result == {"baby_id": BABY, "imported": 3, "updated": 0, "unchanged": 0, "skipped": 0, "deleted": 0, "versions": 0}
         assert target.babies == {BABY: "Ana"}
 
         by_id = {r["id"]: r for r in (await target.async_list())["records"]}
@@ -63,3 +63,34 @@ async def test_replace_import_soft_deletes_what_is_missing(hass: HomeAssistant, 
     listed = {r["id"]: r for r in (await store.async_list(include_history=True))["records"]}
     assert listed["A"]["wet"] is True and len(listed["A"]["history"]) == 1
     assert listed["B"]["deleted_at"] is not None
+
+
+async def test_all_versions_moves_the_whole_log(hass: HomeAssistant, store: BabyLogStore, tmp_path: Path) -> None:
+    """Default: live entries, current versions. all_versions: deleted entries and older versions too."""
+    from datetime import timedelta
+
+    await store.async_upsert([record("A", started=T0, modified_at=T0), record("B", started=T0, modified_at=T0)])
+    await store.async_upsert([record("A", started=T0, modified_at=T0 + timedelta(minutes=1), wet=True)])
+    await store.async_delete(["B"], T0 + timedelta(minutes=2))
+
+    plain = await async_export(hass, store, BABY)
+    assert [e["id"] for e in plain["entries"]] == ["A"] and "history" not in plain["entries"][0]
+
+    full = await async_export(hass, store, BABY, all_versions=True)
+    by_id = {e["id"]: e for e in full["entries"]}
+    assert by_id.keys() == {"A", "B"} and by_id["B"]["deletedAt"]
+    assert [v["wet"] for v in by_id["A"]["history"]] == [False]
+    assert [v.get("deletedAt") for v in by_id["B"]["history"]] == [None]
+
+    target = BabyLogStore(hass, tmp_path / "other" / "babylog.db")
+    await target.async_open()
+    try:
+        result = await async_import(target, full, None, "merge")
+        assert (result["imported"], result["versions"]) == (2, 2)
+        # The moved log exports the same, history included.
+        again = await async_export(hass, target, BABY, all_versions=True)
+        assert again["entries"] == full["entries"]
+        # Importing it again adds nothing.
+        assert (await async_import(target, full, None, "merge"))["versions"] == 0
+    finally:
+        await target.async_close()

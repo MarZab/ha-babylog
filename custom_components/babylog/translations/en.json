@@ -105,6 +105,10 @@
         "include_deleted": {
           "name": "Include deleted",
           "description": "Also export soft-deleted entries (with deletedAt). Current app versions would import them as live."
+        },
+        "all_versions": {
+          "name": "All versions",
+          "description": "The whole log, for moving it: deleted entries too, and every entry's older versions (under history). Import keeps them."
         }
       }
     },

@@ -302,13 +302,22 @@ class BabyLogStore:
                  HA's current version (including soft-deleted ones) get a new
                  version stamped now; the baby's live records that aren't in
                  the file are soft-deleted. Nothing is removed.
-        Soft-deleted entries in the file (`deleted_at`) arrive soft-deleted."""
+        Soft-deleted entries in the file (`deleted_at`) arrive soft-deleted.
+        Older versions given with an entry (`history`) are kept in its history
+        (exact copies of versions HA already has are skipped)."""
         incoming = [Record.from_dict({**raw, "baby_id": baby_id}) for raw in records]
+        versions = [
+            Record.from_dict({**v, "id": record.id, "baby_id": baby_id})
+            for raw, record in zip(records, incoming, strict=True)
+            for v in raw.get("history", [])
+        ]
 
         def run(tx: Transaction, babies: dict[str, str]) -> tuple[bool, dict[str, int]]:
             now = dt_util.utcnow()
-            counts = dict.fromkeys(("imported", "updated", "unchanged", "skipped", "deleted"), 0)
+            counts = dict.fromkeys(("imported", "updated", "unchanged", "skipped", "deleted", "versions"), 0)
             self._set_baby(tx, babies, baby_id, name)
+            for version in versions:
+                counts["versions"] += tx.archive(_row(version))
             for record in incoming:
                 raw = tx.record(record.id)
                 current = Record.from_dict(raw) if raw else None
@@ -337,6 +346,10 @@ class BabyLogStore:
 
     def _records(self, where: str, params: Iterable[Any], order: str = "started_at") -> list[Record]:
         return [Record.from_dict(raw) for raw in self.db.select(where, params, order)]
+
+    def history(self, ids: Iterable[str]) -> dict[str, list[Record]]:
+        """Older versions per record id, oldest first."""
+        return {rid: [Record.from_dict(v) for v in vs] for rid, vs in self.db.history(ids).items()}
 
     def for_baby(self, baby_id: str, include_deleted: bool = False) -> list[Record]:
         """All of a baby's records, oldest first (exports)."""

@@ -1,6 +1,7 @@
 """File-shaped export/import at `/api/babylog/backup` (Bearer token auth).
 
-GET  ?baby_id=…[&include_deleted=1] -> app backup file as a download
+GET  ?baby_id=…[&include_deleted=1][&all_versions=1] -> app backup file as a download
+     (all_versions: deleted entries too, and every entry's older versions)
 POST ?baby_id=…&mode=merge|replace, body = app backup file
 """
 
@@ -31,6 +32,7 @@ class BabyLogBackupView(HomeAssistantView):
                 get_store(hass),
                 request.query.get("baby_id"),
                 request.query.get("include_deleted") in ("1", "true"),
+                request.query.get("all_versions") in ("1", "true"),
             )
         except ServiceValidationError as err:
             return self.json_message(str(err), HTTPStatus.BAD_REQUEST)

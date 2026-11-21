@@ -240,13 +240,15 @@ class Transaction:
         """Insert or replace the current version."""
         self._conn.execute(f"INSERT OR REPLACE INTO records ({_COLS}) VALUES ({_MARKS})", to_row(data))
 
-    def archive(self, data: dict[str, Any]) -> None:
-        """Keep a version in history, skipping exact duplicates (retries)."""
+    def archive(self, data: dict[str, Any]) -> bool:
+        """Keep a version in history, skipping exact duplicates (retries).
+        Returns True when it was added."""
         row = to_row(data)
         same = " AND ".join(f"{name} IS ?" for name in FIELDS)
         if self._conn.execute(f"SELECT 1 FROM history WHERE {same} LIMIT 1", row).fetchone():
-            return
+            return False
         self._conn.execute(f"INSERT INTO history ({_COLS}) VALUES ({_MARKS})", row)
+        return True
 
     def set_baby(self, baby_id: str, name: str) -> None:
         self._conn.execute(

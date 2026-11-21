@@ -94,6 +94,7 @@ EXPORT_SCHEMA = vol.Schema(
     {
         vol.Optional("baby_id"): _ID,
         vol.Optional("include_deleted", default=False): cv.boolean,
+        vol.Optional("all_versions", default=False): cv.boolean,
     }
 )
 STATS_SCHEMA = vol.Schema(
@@ -136,13 +137,26 @@ def resolve_baby(
 
 
 async def async_export(
-    hass: HomeAssistant, store: BabyLogStore, baby_id: str | None, include_deleted: bool = False
+    hass: HomeAssistant,
+    store: BabyLogStore,
+    baby_id: str | None,
+    include_deleted: bool = False,
+    all_versions: bool = False,
 ) -> dict[str, Any]:
+    """Current versions of the live entries; `include_deleted` adds the
+    deleted ones; `all_versions` adds deleted entries and every entry's older
+    versions (the whole log, for moving it)."""
     baby_id = resolve_baby(store, baby_id)
     if baby_id not in store.babies:
         raise ServiceValidationError(f"Unknown baby_id: {baby_id}")
-    records = await hass.async_add_executor_job(store.for_baby, baby_id, include_deleted)
-    return export_backup(records, baby_id, store.babies.get(baby_id), include_deleted)
+    include_deleted = include_deleted or all_versions
+
+    def read() -> tuple[list[Any], dict[str, list[Any]] | None]:
+        records = store.for_baby(baby_id, include_deleted)
+        return records, store.history(r.id for r in records) if all_versions else None
+
+    records, history = await hass.async_add_executor_job(read)
+    return export_backup(records, baby_id, store.babies.get(baby_id), include_deleted, history)
 
 
 async def async_import(
@@ -193,7 +207,10 @@ def async_register_services(hass: HomeAssistant) -> None:
     async def export(call: ServiceCall) -> ServiceResponse:
         return await async_export(
             hass,
-            get_store(hass), call.data.get("baby_id"), call.data["include_deleted"]
+            get_store(hass),
+            call.data.get("baby_id"),
+            call.data["include_deleted"],
+            call.data["all_versions"],
         )
 
     async def import_backup(call: ServiceCall) -> ServiceResponse:

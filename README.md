@@ -198,7 +198,11 @@ The old `.storage/babylog.*` file is left alone.
   makes that baby match the file (missing entries are soft-deleted).
 - **Export**: the `babylog.export` action (Developer tools → Actions), or
   `GET /api/babylog/backup?baby_id=…` with a Home Assistant token. The file can
-  be imported by the app.
+  be imported by the app. By default it holds the current version of each live
+  entry; `include_deleted` adds the deleted entries; `all_versions` is the
+  whole log, for moving it to another Home Assistant: deleted entries too, and
+  each entry's older versions under `history` (*Import* keeps them; the app
+  ignores them).
 
 Nothing is ever deleted: a delete is a new version with `deleted_at`, and every
 replaced or out-of-date version is kept in the record's history.
