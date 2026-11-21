@@ -76,3 +76,35 @@ async def test_unusable_database_fails_setup(hass: HomeAssistant, db_path: Path)
     entry.add_to_hass(hass)
     assert not await hass.config_entries.async_setup(entry.entry_id)
     assert entry.state is ConfigEntryState.SETUP_ERROR
+
+
+async def test_next_event_sensor(hass: HomeAssistant, entry: MockConfigEntry, freezer) -> None:
+    """One timestamp sensor: the next predicted event, everything else as attributes."""
+    from .test_predict import NOW, days
+
+    await hass.config.async_set_time_zone("UTC")
+    freezer.move_to(NOW)
+    records = [
+        record(
+            r.id,
+            r.kind,
+            started=r.started_at,
+            ended_at=r.ended_at,
+            left_breast=r.left_breast,
+            right_breast=r.right_breast,
+            amount_ml=r.amount_ml,
+        )
+        for r in days()
+    ]
+    await entry.runtime_data.async_upsert(records, [{"id": BABY, "name": "Ana"}])
+    await hass.async_block_till_done()
+
+    state = hass.states.get("sensor.ana_next_event")
+    attrs = state.attributes
+    assert attrs["device_class"] == "timestamp"
+    first = min((attrs["next_feed_at"], "feed"), (attrs["next_sleep_change_at"], attrs["sleep_kind"]))
+    assert state.state == first[0] and attrs["event"] == first[1]
+    assert attrs["last_feed_at"] == "2026-11-07T15:00:00+00:00"
+    assert attrs["last_feed_type"] == "mixed" and attrs["last_feed_amount_ml"] == 60
+    assert attrs["last_nap_at"] == "2026-11-07T14:30:00+00:00" and attrs["last_nap_minutes"] == 90
+    assert attrs["last_night_at"] == "2026-11-07T06:00:00+00:00" and attrs["last_night_wakings"] == 1

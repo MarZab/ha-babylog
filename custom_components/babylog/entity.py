@@ -70,9 +70,25 @@ class BabyLogEntity(Entity):
             "morning_wake",
             *(
                 f"{prefix}_{suffix}"
-                for prefix in ("next_feed", "next_sleep", "wake")
+                for prefix in ("next_feed", "next_sleep", "wake", "next_sleep_change")
                 for suffix in ("at", "earliest", "latest", "basis", "kind")
             ),
+            # next_event
+            "event",
+            "asleep",
+            "sleep_kind",
+            "last_feed_at",
+            "last_feed_ended_at",
+            "last_feed_type",
+            "last_feed_amount_ml",
+            "last_nap_at",
+            "last_nap_started_at",
+            "last_nap_minutes",
+            "last_night_at",
+            "last_night_bedtime",
+            "last_night_asleep_minutes",
+            "last_night_wakings",
+            "last_night_longest_stretch_minutes",
         }
     )
 

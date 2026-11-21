@@ -37,6 +37,9 @@
           "right": "Right breast",
           "breast": "Breast"
         }
+      },
+      "next_event": {
+        "name": "Next event"
       }
     }
   },

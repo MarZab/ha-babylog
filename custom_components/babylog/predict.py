@@ -283,6 +283,10 @@ class Prediction:
     sleep_kind: str | None  # nap / bedtime / back_to_sleep | nap / night / morning
     feed: Band | None
     pattern: NightPattern
+    # What happened last, in the predictor's terms (merged episodes, learned nights).
+    last_feed: Episode | None = None  # may still be running
+    last_nap: Episode | None = None
+    last_night: Night | None = None
 
     def sleep_attrs(self) -> dict[str, Any]:
         prefix = "wake" if self.asleep else "next_sleep"
@@ -434,7 +438,31 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
                     last_feed.start, q, f"{label} feed interval, last {FEED_DAYS} days (n={len(intervals)})"
                 )
 
-    return Prediction(asleep=active is not None, sleep=sleep_band, sleep_kind=kind, feed=feed_band, pattern=pattern)
+    return Prediction(
+        asleep=active is not None,
+        sleep=sleep_band,
+        sleep_kind=kind,
+        feed=feed_band,
+        pattern=pattern,
+        last_feed=feeds[-1] if feeds else None,
+        last_nap=last_nap(sleeps, pattern),
+        last_night=max(pattern.nights, key=lambda n: n.wake, default=None),
+    )
+
+
+def last_nap(sleeps: list[Episode], pattern: NightPattern) -> Episode | None:
+    """The newest finished sleep that isn't part of a night: outside every
+    learned night, and either after a night's morning wake (the early nap)
+    or outside the usual night hours."""
+    for s in reversed(sleeps):
+        if s.end is None:
+            continue
+        if any(n.bed <= s.start < n.wake for n in pattern.nights):
+            continue
+        after_morning = any(timedelta() <= s.start - n.wake < timedelta(hours=12) for n in pattern.nights)
+        if after_morning or not pattern.is_night(s.start):
+            return s
+    return None
 
 
 # MARK: forecast

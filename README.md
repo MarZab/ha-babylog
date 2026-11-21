@@ -58,7 +58,7 @@ Babies, devices and entities appear as soon as the app syncs.
 
 ## Entities
 
-Four per baby. The state says what's happening (or what the last event was)
+Five per baby. The state says what's happening (or what the last event was)
 and `since` says from when; everything else is an attribute.
 
 | Entity | State | Attributes |
@@ -67,12 +67,17 @@ and `since` says from when; everything else is an attribute.
 | `binary_sensor.<baby>_sleeping` | on / off | since, last_sleep_minutes, sleep_today_min, sleep_today_pct, next_sleep_* / wake_*, bedtime, morning_wake |
 | `sensor.<baby>_diaper` | last change: wet / poopy / both | since, last_poop |
 | `binary_sensor.<baby>_feed_window` | on while now is inside the predicted next-feed window | next_feed_* |
+| `sensor.<baby>_next_event` | time (timestamp) of the next predicted event: the next feed or sleep change, whichever is first | event (feed / wake / nap / bedtime / back_to_sleep), next_feed_* and next_sleep_change_* (at, earliest, latest, basis), last_feed_at (start), last_nap_at (woke), last_night_at (morning wake) and their details |
 
 - `since`: when feeding / sleep started, or when the last one ended (so "time
   since the last feed" and wake windows come straight from it).
 - `*_today_pct`: today so far as a percentage of the average day over the
   previous 7 days (days without entries are skipped). Milk counts bottles.
 - `next_*` / `wake_*`: predictions, see below.
+- `next_event`'s last feed, nap and night are the predictor's view: a feed and
+  its top-up are one feed, sleeps a few minutes apart are one sleep, and a
+  night counts once it is over (the baby is up for good), so early in the
+  morning `last_night_*` is still the night before.
 
 Sensors recompute when a record changes (and at local midnight); there is no
 polling. `feed_window` also flips on its own at the window's edges.

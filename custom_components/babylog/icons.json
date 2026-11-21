@@ -28,6 +28,9 @@
           "right": "mdi:mother-nurse",
           "breast": "mdi:mother-nurse"
         }
+      },
+      "next_event": {
+        "default": "mdi:clock-outline"
       }
     }
   },
