@@ -15,9 +15,9 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, "/config")
-from custom_components.babylog.backup import parse_backup  # noqa: E402
+from custom_components.babylog.app_backup import parse_backup  # noqa: E402
 from custom_components.babylog.predict import backtest  # noqa: E402
-from custom_components.babylog.store import Record  # noqa: E402
+from custom_components.babylog.record import Record  # noqa: E402
 
 TZ = ZoneInfo(os.environ.get("TZ", "UTC"))
 path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/backup.json"

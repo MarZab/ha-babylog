@@ -1,4 +1,4 @@
-"""Persistent record store for the Junior baby log.
+"""The baby log store: the sync and import rules over the database (db.py).
 
 Home Assistant is the system of record for synced entries: each record is
 keyed by the app's stable UUID and keeps its real `started_at` / `ended_at`,
@@ -8,192 +8,129 @@ a baby (`baby_id`); each baby gets its own device and sensors.
 Nothing is ever removed. A delete is a new version with `deleted_at` set, and
 every superseded or out-of-date version is kept in the record's history.
 Conflicts resolve last-write-wins on `modified_at`.
+
+Every read goes to the database and asks for only the window it needs. Only
+the babies (id -> name) and, per baby, a small `BabyState` derived from the
+records (latest entries, today's totals, the prediction) are kept in memory;
+the state is recomputed after every change and at local midnight, and the
+entities read it.
+
+Database calls run in the executor. Writes take `write_lock`, which a backup
+holds while Home Assistant copies the database file (see backup.py).
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, fields, replace
-from datetime import datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import datetime, time, timedelta
+from pathlib import Path
 from typing import Any
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .const import DEFAULT_BABY_NAME, DOMAIN, SESSION_KINDS, STORAGE_VERSION
+from .const import (
+    DB_FILE,
+    DB_FOLDER,
+    DEFAULT_BABY_NAME,
+    KIND_BOTTLE,
+    KIND_DIAPER,
+    KIND_FEEDING,
+    KIND_SLEEP,
+    SESSION_KINDS,
+)
+from .db import FIELDS, Database, Transaction, to_us
+from .predict import SLEEP_DAYS, Prediction, predict
+from .record import Record, as_utc
+from .totals import BASELINE_DAYS, today_totals
 
-SAVE_DELAY = 1
+__all__ = ["BabyLogStore", "BabyState", "Record", "as_utc"]
+
+_LOGGER = logging.getLogger(__name__)
+
+FEED_KINDS = (KIND_FEEDING, KIND_BOTTLE)
+# What the prediction looks back on (predict.py drops anything older).
+PREDICT_DAYS = SLEEP_DAYS + 2
+
+_LIVE = "deleted_at IS NULL"
+_SESSIONS = "kind IN ({})".format(", ".join(f"'{k}'" for k in SESSION_KINDS))
 
 
-@dataclass(slots=True, frozen=True)
-class Record:
-    """One version of a log entry, mirroring `LogEntry` in the iOS app."""
+def _kinds(kinds: Iterable[str]) -> tuple[str, list[str]]:
+    kinds = list(kinds)
+    return "kind IN ({})".format(", ".join("?" for _ in kinds)), kinds
 
-    id: str
-    baby_id: str
-    kind: str
-    started_at: datetime
-    modified_at: datetime
-    ended_at: datetime | None = None
-    wet: bool = False
-    pooped: bool = False
-    left_breast: bool = False
-    right_breast: bool = False
-    amount_ml: int | None = None
-    amount_confirmed: bool = False
-    comment: str | None = None
-    deleted_at: datetime | None = None
 
-    @property
-    def is_deleted(self) -> bool:
-        return self.deleted_at is not None
-
-    @property
-    def is_session(self) -> bool:
-        return self.kind in SESSION_KINDS
-
-    @property
-    def side(self) -> str | None:
-        if self.left_breast and self.right_breast:
-            return "both"
-        if self.left_breast:
-            return "left"
-        if self.right_breast:
-            return "right"
-        return None
-
-    @property
-    def duration(self) -> timedelta | None:
-        """Length of an ended session; None while active or for point events."""
-        if not self.is_session or self.ended_at is None:
-            return None
-        return self.ended_at - self.started_at
-
-    def same_content(self, other: Record) -> bool:
-        """Equal apart from `modified_at` (i.e. writing it would change nothing)."""
-        return all(
-            getattr(self, f.name) == getattr(other, f.name)
-            for f in fields(self)
-            if f.name != "modified_at"
-        )
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "baby_id": self.baby_id,
-            "kind": self.kind,
-            "started_at": self.started_at.isoformat(),
-            "ended_at": _iso(self.ended_at),
-            "wet": self.wet,
-            "pooped": self.pooped,
-            "left_breast": self.left_breast,
-            "right_breast": self.right_breast,
-            "amount_ml": self.amount_ml,
-            "amount_confirmed": self.amount_confirmed,
-            "comment": self.comment,
-            "modified_at": self.modified_at.isoformat(),
-            "deleted_at": _iso(self.deleted_at),
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Record:
-        """Build from validated service data or from stored JSON."""
-        return cls(
-            id=data["id"],
-            baby_id=data["baby_id"],
-            kind=data["kind"],
-            started_at=as_utc(data["started_at"]),
-            ended_at=as_utc(data["ended_at"]) if data.get("ended_at") else None,
-            wet=bool(data.get("wet", False)),
-            pooped=bool(data.get("pooped", False)),
-            left_breast=bool(data.get("left_breast", False)),
-            right_breast=bool(data.get("right_breast", False)),
-            amount_ml=data.get("amount_ml"),
-            amount_confirmed=bool(data.get("amount_confirmed", False)),
-            comment=data.get("comment"),
-            modified_at=as_utc(data["modified_at"]),
-            deleted_at=as_utc(data["deleted_at"]) if data.get("deleted_at") else None,
-        )
+def _row(record: Record) -> dict[str, Any]:
+    return {name: getattr(record, name) for name in FIELDS}
 
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
-def as_utc(value: datetime | str) -> datetime:
-    """Parse/normalize to an aware UTC datetime. Naive values are taken as UTC."""
-    if isinstance(value, str):
-        parsed = dt_util.parse_datetime(value)
-        if parsed is None:
-            raise ValueError(f"Invalid datetime: {value}")
-        value = parsed
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=dt_util.UTC)
-    return dt_util.as_utc(value)
+@dataclass(frozen=True, slots=True)
+class BabyState:
+    """What the entities show for one baby, derived from its records."""
+
+    active: Record | None
+    last_feed: Record | None
+    last_sleep: Record | None
+    last_diaper: Record | None
+    last_poop: Record | None
+    totals: dict[str, dict[str, Any]]
+    prediction: Prediction
 
 
 class BabyLogStore:
-    """In-memory records backed by `.storage/babylog.<entry_id>`."""
-
-    def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
-        self._store: Store[dict[str, Any]] = Store(
-            hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}"
-        )
-        # record id -> current version (soft-deleted ones included)
-        self.records: dict[str, Record] = {}
-        # record id -> older / stale versions, oldest first
-        self.history: dict[str, list[Record]] = {}
-        # baby id -> display name
+    def __init__(self, hass: HomeAssistant, path: Path | None = None) -> None:
+        self.hass = hass
+        self.db = Database(path or Path(hass.config.path(DB_FOLDER, DB_FILE)))
+        # Held by writes, and by a backup while HA copies the database file.
+        self.write_lock = asyncio.Lock()
+        self._held = False
+        # baby id -> display name (the babies table)
         self.babies: dict[str, str] = {}
         self.last_sync: datetime | None = None
-        # baby id -> live records newest first; dropped on every change
-        self._timelines: dict[str, list[Record]] = {}
-        # baby id -> Prediction; dropped on every change and at midnight
-        self._predictions: dict[str, Any] = {}
+        self._states: dict[str, BabyState] = {}
+        self._refresh_lock = asyncio.Lock()
         self._listeners: list[CALLBACK_TYPE] = []
         self._baby_listeners: list[Callable[[str], None]] = []
 
-    async def async_load(self) -> None:
-        data = await self._store.async_load() or {}
-        self.records = {
-            raw["id"]: Record.from_dict(raw) for raw in data.get("records", [])
-        }
-        self.history = {
-            record_id: [Record.from_dict(raw) for raw in versions]
-            for record_id, versions in data.get("history", {}).items()
-        }
-        self.babies = dict(data.get("babies", {}))
-        if last_sync := data.get("last_sync"):
+    async def _run(self, func: Callable[..., Any], *args: Any) -> Any:
+        return await self.hass.async_add_executor_job(func, *args)
+
+    async def async_open(self) -> None:
+        await self._run(self.db.open)
+        self.babies = await self._run(self.db.babies)
+        if last_sync := await self._run(self.db.meta, "last_sync"):
             self.last_sync = as_utc(last_sync)
+        await self.async_refresh()
 
-    async def async_flush(self) -> None:
-        """Write now. Delayed saves only flush on HA shutdown, so an entry
-        reload (e.g. after resetting pairing) would otherwise drop them."""
-        await self._store.async_save(self._data_to_save())
+    async def async_close(self) -> None:
+        self.release_writes()
+        async with self.write_lock:
+            await self._run(self.db.close)
 
-    async def async_remove(self) -> None:
-        await self._store.async_remove()
+    # MARK: backups
 
-    @callback
-    def _data_to_save(self) -> dict[str, Any]:
-        return {
-            "babies": self.babies,
-            "records": [record.as_dict() for record in self.records.values()],
-            "history": {
-                record_id: [version.as_dict() for version in versions]
-                for record_id, versions in self.history.items()
-            },
-            "last_sync": _iso(self.last_sync),
-        }
+    async def async_hold_writes(self) -> None:
+        """Wait for a running write to finish, then hold new ones until
+        `release_writes` (a backup is copying the database file)."""
+        if self._held:
+            return
+        await self.write_lock.acquire()
+        self._held = True
 
-    @callback
-    def _changed(self) -> None:
-        self._timelines.clear()
-        self._predictions.clear()
-        self.last_sync = dt_util.utcnow()
-        self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
-        self.async_notify()
+    def release_writes(self) -> bool:
+        if not self._held:
+            return False
+        self._held = False
+        self.write_lock.release()
+        return True
 
     # MARK: listeners
 
@@ -203,120 +140,160 @@ class BabyLogStore:
         return lambda: self._listeners.remove(listener)
 
     @callback
-    def async_add_baby_listener(
-        self, listener: Callable[[str], None]
-    ) -> CALLBACK_TYPE:
+    def async_add_baby_listener(self, listener: Callable[[str], None]) -> CALLBACK_TYPE:
         """Called with the baby id when a baby is added or renamed."""
         self._baby_listeners.append(listener)
         return lambda: self._baby_listeners.remove(listener)
 
-    @callback
-    def async_notify(self, *_: Any) -> None:
-        """Tell entities to recompute. Driven by record changes, plus once at
-        local midnight so "today" totals reset."""
-        self._predictions.clear()
+    def state(self, baby_id: str) -> BabyState | None:
+        return self._states.get(baby_id)
+
+    async def async_refresh(self, *_: Any) -> None:
+        """Recompute every baby's state and tell the entities. Runs after every
+        change, and at local midnight so "today" totals reset."""
+        async with self._refresh_lock:
+            try:
+                self._states = await self._run(self._compute_states, list(self.babies))
+            except Exception:
+                # The records are saved either way; keep the last state.
+                _LOGGER.exception("Couldn't recompute the baby log state")
+                return
         for listener in list(self._listeners):
             listener()
 
-    # MARK: mutations
+    def _compute_states(self, baby_ids: list[str]) -> dict[str, BabyState]:
+        now = dt_util.utcnow()
+        tz = dt_util.get_default_time_zone()
+        return {baby_id: self._compute_state(baby_id, now, tz) for baby_id in baby_ids}
 
-    @callback
-    def async_set_baby(self, baby_id: str, name: str | None = None) -> bool:
-        """Register a baby, or rename one when `name` is given. Returns True
-        when something changed."""
-        current = self.babies.get(baby_id)
-        if current is not None and (name is None or name == current):
-            return False
-        self.babies[baby_id] = name or current or DEFAULT_BABY_NAME
-        for listener in list(self._baby_listeners):
-            listener(baby_id)
-        return True
+    def _compute_state(self, baby_id: str, now: datetime, tz: Any) -> BabyState:
+        today = now.astimezone(tz).date()
+        day_start = datetime.combine(today, time.min, tz)
+        return BabyState(
+            active=self.active_session(baby_id),
+            last_feed=self.latest(baby_id, FEED_KINDS, ended=True),
+            last_sleep=self.latest(baby_id, [KIND_SLEEP], ended=True),
+            last_diaper=self.latest(baby_id, [KIND_DIAPER]),
+            last_poop=self.latest(baby_id, [KIND_DIAPER], pooped=True),
+            totals=today_totals(
+                self.between(baby_id, day_start - timedelta(days=BASELINE_DAYS), day_start + timedelta(days=1)),
+                today,
+                tz,
+            ),
+            prediction=predict(self.window(baby_id, now - timedelta(days=PREDICT_DAYS)), now, tz),
+        )
 
-    def _archive(self, version: Record) -> None:
-        """Keep a version in history, ordered by `modified_at`, skipping exact
-        duplicates (retries)."""
-        versions = self.history.setdefault(version.id, [])
-        if any(v == version for v in versions):
-            return
-        versions.append(version)
-        versions.sort(key=lambda v: v.modified_at)
+    async def _changed(self, new_babies: Iterable[str]) -> None:
+        await self.async_refresh()
+        for baby_id in new_babies:
+            for listener in list(self._baby_listeners):
+                listener(baby_id)
 
-    def _write(self, record: Record) -> str:
+    # MARK: writes
+
+    def _write(self, tx: Transaction, record: Record, babies: dict[str, str]) -> str:
         """Last-write-wins on `modified_at`. Returns "accepted", "unchanged"
         (identical to the current version, e.g. a retry) or "stale" (older
         than the current version; kept in history only)."""
-        current = self.records.get(record.id)
+        raw = tx.record(record.id)
+        current = Record.from_dict(raw) if raw else None
         if current is not None:
             if record == current:
                 return "unchanged"
             if record.modified_at < current.modified_at:
-                self._archive(record)
+                tx.archive(_row(record))
                 return "stale"
-            self._archive(current)
-        self.async_set_baby(record.baby_id)
-        self.records[record.id] = record
+            tx.archive(_row(current))
+        if record.baby_id not in babies:
+            babies[record.baby_id] = DEFAULT_BABY_NAME
+            tx.set_baby(record.baby_id, DEFAULT_BABY_NAME)
+        tx.put(_row(record))
         return "accepted"
 
-    @callback
-    def async_upsert(
-        self,
-        incoming: Iterable[dict[str, Any]],
-        babies: Iterable[dict[str, Any]] = (),
+    @staticmethod
+    def _set_baby(tx: Transaction, babies: dict[str, str], baby_id: str, name: str | None) -> bool:
+        current = babies.get(baby_id)
+        if current is not None and (name is None or name == current):
+            return False
+        babies[baby_id] = name or current or DEFAULT_BABY_NAME
+        tx.set_baby(baby_id, babies[baby_id])
+        return True
+
+    async def _async_write(self, func: Callable[[Transaction, dict[str, str]], tuple[bool, Any]]) -> Any:
+        """Run `func(tx, babies)` in one transaction. It returns (changed,
+        result); a change stamps `last_sync` and refreshes the entities."""
+        async with self.write_lock:
+
+            def run() -> tuple[bool, Any, dict[str, str], datetime]:
+                babies = dict(self.babies)
+                now = dt_util.utcnow()
+                with self.db.transaction() as tx:
+                    changed, result = func(tx, babies)
+                    if changed:
+                        tx.set_meta("last_sync", now.isoformat())
+                return changed, result, babies, now
+
+            changed, result, babies, now = await self._run(run)
+        if changed:
+            touched = [b for b, name in babies.items() if self.babies.get(b) != name]
+            self.babies = babies
+            self.last_sync = now
+            await self._changed(touched)
+        return result
+
+    async def async_upsert(
+        self, incoming: Iterable[dict[str, Any]], babies: Iterable[dict[str, Any]] = ()
     ) -> dict[str, list[str]]:
         """Write versions sent by a client. Retries of the current version are
         reported as accepted so the client can mark them synced."""
-        changed = False
-        for baby in babies:
-            changed |= self.async_set_baby(baby["id"], baby.get("name"))
+        records = [Record.from_dict(raw) for raw in incoming]
+        baby_names = [(b["id"], b.get("name")) for b in babies]
 
-        accepted: list[str] = []
-        stale: list[str] = []
-        for raw in incoming:
-            record = Record.from_dict(raw)
-            outcome = self._write(record)
-            if outcome == "stale":
-                stale.append(record.id)
-            else:
-                accepted.append(record.id)
-            changed |= outcome != "unchanged"
-        if changed:
-            self._changed()
-        return {"accepted": accepted, "stale": stale}
+        def run(tx: Transaction, known: dict[str, str]) -> tuple[bool, dict[str, list[str]]]:
+            changed = False
+            for baby_id, name in baby_names:
+                changed |= self._set_baby(tx, known, baby_id, name)
+            accepted: list[str] = []
+            stale: list[str] = []
+            for record in records:
+                outcome = self._write(tx, record, known)
+                (stale if outcome == "stale" else accepted).append(record.id)
+                changed |= outcome != "unchanged"
+            return changed, {"accepted": accepted, "stale": stale}
 
-    @callback
-    def async_delete(
-        self, ids: Iterable[str], deleted_at: datetime | None = None
-    ) -> dict[str, list[str]]:
+        return await self._async_write(run)
+
+    async def async_delete(self, ids: Iterable[str], deleted_at: datetime | None = None) -> dict[str, list[str]]:
         """Soft delete: a new version with `deleted_at` (and `modified_at`) set
         to `deleted_at`, defaulting to now. Already-deleted and unknown ids are
         reported but not an error, so the client can always mark them synced."""
         when = as_utc(deleted_at) if deleted_at else dt_util.utcnow()
-        deleted: list[str] = []
-        already: list[str] = []
-        missing: list[str] = []
-        stale: list[str] = []
-        for record_id in ids:
-            current = self.records.get(record_id)
-            if current is None:
-                missing.append(record_id)
-            elif current.is_deleted:
-                already.append(record_id)
-            elif self._write(replace(current, deleted_at=when, modified_at=when)) == "stale":
-                stale.append(record_id)
-            else:
-                deleted.append(record_id)
-        if deleted or stale:
-            self._changed()
-        return {
-            "deleted": deleted,
-            "already_deleted": already,
-            "missing": missing,
-            "stale": stale,
-        }
+        ids = list(ids)
 
-    @callback
-    def async_import(
-        self, baby_id: str, records: list[dict[str, Any]], replace_all: bool
+        def run(tx: Transaction, babies: dict[str, str]) -> tuple[bool, dict[str, list[str]]]:
+            out: dict[str, list[str]] = {"deleted": [], "already_deleted": [], "missing": [], "stale": []}
+            for record_id in ids:
+                raw = tx.record(record_id)
+                if raw is None:
+                    out["missing"].append(record_id)
+                    continue
+                current = Record.from_dict(raw)
+                if current.is_deleted:
+                    out["already_deleted"].append(record_id)
+                elif self._write(tx, replace(current, deleted_at=when, modified_at=when), babies) == "stale":
+                    out["stale"].append(record_id)
+                else:
+                    out["deleted"].append(record_id)
+            return bool(out["deleted"] or out["stale"]), out
+
+        return await self._async_write(run)
+
+    async def async_import(
+        self,
+        baby_id: str,
+        records: list[dict[str, Any]],
+        replace_all: bool,
+        name: str | None = None,
     ) -> dict[str, int]:
         """Bulk import for one baby, same semantics as the iOS backup import.
 
@@ -324,59 +301,92 @@ class BabyLogStore:
         replace: the file is authoritative. Entries whose content differs from
                  HA's current version (including soft-deleted ones) get a new
                  version stamped now; the baby's live records that aren't in
-                 the file are soft-deleted. Nothing is removed."""
-        now = dt_util.utcnow()
-        imported = updated = unchanged = skipped = 0
-        for raw in records:
-            record = Record.from_dict({**raw, "baby_id": baby_id})
-            current = self.records.get(record.id)
-            if current is None:
-                self._write(record)
-                imported += 1
-            elif not replace_all:
-                skipped += 1
-            elif current.same_content(record):
-                unchanged += 1
-            else:
-                self._write(replace(record, modified_at=max(now, current.modified_at)))
-                updated += 1
+                 the file are soft-deleted. Nothing is removed.
+        Soft-deleted entries in the file (`deleted_at`) arrive soft-deleted."""
+        incoming = [Record.from_dict({**raw, "baby_id": baby_id}) for raw in records]
 
-        deleted = 0
-        if replace_all:
-            in_file = {raw["id"] for raw in records}
-            for current in list(self.records.values()):
-                if (
-                    current.baby_id == baby_id
-                    and not current.is_deleted
-                    and current.id not in in_file
-                ):
-                    self._write(replace(current, deleted_at=now, modified_at=now))
-                    deleted += 1
+        def run(tx: Transaction, babies: dict[str, str]) -> tuple[bool, dict[str, int]]:
+            now = dt_util.utcnow()
+            counts = dict.fromkeys(("imported", "updated", "unchanged", "skipped", "deleted"), 0)
+            self._set_baby(tx, babies, baby_id, name)
+            for record in incoming:
+                raw = tx.record(record.id)
+                current = Record.from_dict(raw) if raw else None
+                if current is None:
+                    self._write(tx, record, babies)
+                    counts["imported"] += 1
+                elif not replace_all:
+                    counts["skipped"] += 1
+                elif current.same_content(record):
+                    counts["unchanged"] += 1
+                else:
+                    self._write(tx, replace(record, modified_at=max(now, current.modified_at)), babies)
+                    counts["updated"] += 1
+            if replace_all:
+                in_file = {r.id for r in incoming}
+                for raw in tx.select(f"baby_id = ? AND {_LIVE}", [baby_id]):
+                    current = Record.from_dict(raw)
+                    if current.id not in in_file:
+                        self._write(tx, replace(current, deleted_at=now, modified_at=now), babies)
+                        counts["deleted"] += 1
+            return True, counts
 
-        self.async_set_baby(baby_id)
-        self._changed()
-        return {
-            "imported": imported,
-            "updated": updated,
-            "unchanged": unchanged,
-            "skipped": skipped,
-            "deleted": deleted,
-        }
+        return await self._async_write(run)
 
-    # MARK: queries
+    # MARK: queries (synchronous: call them in the executor)
 
-    def for_baby(
-        self, baby_id: str | None, include_deleted: bool = False
-    ) -> list[Record]:
-        return [
-            r
-            for r in self.records.values()
-            if (baby_id is None or r.baby_id == baby_id)
-            and (include_deleted or not r.is_deleted)
-        ]
+    def _records(self, where: str, params: Iterable[Any], order: str = "started_at") -> list[Record]:
+        return [Record.from_dict(raw) for raw in self.db.select(where, params, order)]
 
-    @callback
-    def async_list(
+    def for_baby(self, baby_id: str, include_deleted: bool = False) -> list[Record]:
+        """All of a baby's records, oldest first (exports)."""
+        where = "baby_id = ?" if include_deleted else f"baby_id = ? AND {_LIVE}"
+        return self._records(where, [baby_id])
+
+    def window(self, baby_id: str, since: datetime) -> list[Record]:
+        """Live records started at or after `since`, plus active sessions
+        started earlier, oldest first."""
+        return self._records(
+            f"baby_id = ? AND {_LIVE} AND (started_at >= ? OR (ended_at IS NULL AND {_SESSIONS}))",
+            [baby_id, to_us(since)],
+        )
+
+    def between(self, baby_id: str, start: datetime, end: datetime) -> list[Record]:
+        """Live records overlapping [start, end): point events started in it,
+        sessions started before `end` that ended at or after `start` or are
+        still running. Oldest first."""
+        return self._records(
+            f"baby_id = ? AND {_LIVE} AND started_at < ?"
+            f" AND (started_at >= ? OR ended_at >= ? OR (ended_at IS NULL AND {_SESSIONS}))",
+            [baby_id, to_us(end), to_us(start), to_us(start)],
+        )
+
+    def latest(
+        self,
+        baby_id: str,
+        kinds: Iterable[str],
+        ended: bool | None = None,
+        pooped: bool | None = None,
+    ) -> Record | None:
+        """The newest live record of these kinds (by start)."""
+        kind_sql, params = _kinds(kinds)
+        where = f"baby_id = ? AND {_LIVE} AND {kind_sql}"
+        if ended is not None:
+            where += " AND ended_at IS NOT NULL" if ended else " AND ended_at IS NULL"
+        if pooped is not None:
+            where += " AND pooped = 1" if pooped else " AND pooped = 0"
+        raw = self.db.first(where, [baby_id, *params], "started_at DESC")
+        return Record.from_dict(raw) if raw else None
+
+    def active_session(self, baby_id: str) -> Record | None:
+        return self.latest(baby_id, SESSION_KINDS, ended=False)
+
+    def count(self, baby_id: str | None = None) -> int:
+        if baby_id is None:
+            return self.db.count(_LIVE)
+        return self.db.count(f"baby_id = ? AND {_LIVE}", [baby_id])
+
+    async def async_list(
         self,
         since: datetime | None = None,
         summary: bool = False,
@@ -387,76 +397,31 @@ class BabyLogStore:
         modified after `since`, or all when None. `summary` returns only id,
         modified_at and deleted_at, which is enough for a client to diff
         against its own store."""
-        records = sorted(
-            self.for_baby(baby_id, include_deleted=True), key=lambda r: r.started_at
-        )
-        if since is not None:
-            since = as_utc(since)
-            records = [r for r in records if r.modified_at > since]
 
-        def render(r: Record) -> dict[str, Any]:
-            if summary:
-                out = {
-                    "id": r.id,
-                    "modified_at": r.modified_at.isoformat(),
-                    "deleted_at": _iso(r.deleted_at),
-                }
-            else:
-                out = r.as_dict()
-            if include_history:
-                out["history"] = [v.as_dict() for v in self.history.get(r.id, [])]
-            return out
+        def run() -> dict[str, Any]:
+            clauses, params = [], []
+            if baby_id is not None:
+                clauses.append("baby_id = ?")
+                params.append(baby_id)
+            if since is not None:
+                clauses.append("modified_at > ?")
+                params.append(to_us(as_utc(since)))
+            records = self._records(" AND ".join(clauses) or "1", params)
+            history = self.db.history(r.id for r in records) if include_history else {}
 
-        return {
-            "babies": [{"id": i, "name": n} for i, n in self.babies.items()],
-            "records": [render(r) for r in records],
-            "count": len(self.for_baby(baby_id)),
-        }
+            def render(r: Record) -> dict[str, Any]:
+                if summary:
+                    out = {"id": r.id, "modified_at": r.modified_at.isoformat(), "deleted_at": _iso(r.deleted_at)}
+                else:
+                    out = r.as_dict()
+                if include_history:
+                    out["history"] = [Record.from_dict(v).as_dict() for v in history.get(r.id, [])]
+                return out
 
-    def prediction(self, baby_id: str) -> Any:
-        """Next sleep / feed windows (see predict.py), cached until the next change."""
-        if baby_id not in self._predictions:
-            from .predict import predict  # noqa: PLC0415 - predict imports Record from here
+            return {
+                "babies": [{"id": i, "name": n} for i, n in self.babies.items()],
+                "records": [render(r) for r in records],
+                "count": self.count(baby_id),
+            }
 
-            self._predictions[baby_id] = predict(
-                self.for_baby(baby_id), dt_util.utcnow(), dt_util.get_default_time_zone()
-            )
-        return self._predictions[baby_id]
-
-    def timeline(self, baby_id: str) -> list[Record]:
-        """The baby's live records, newest first. Cached until the next change
-        so every sensor can walk back from the latest entry cheaply."""
-        if (cached := self._timelines.get(baby_id)) is None:
-            cached = sorted(
-                self.for_baby(baby_id), key=lambda r: r.started_at, reverse=True
-            )
-            self._timelines[baby_id] = cached
-        return cached
-
-    def latest(
-        self,
-        baby_id: str,
-        kinds: Iterable[str],
-        where: Callable[[Record], bool] | None = None,
-    ) -> Record | None:
-        """Walk back from the newest entry to the first matching one."""
-        kinds = set(kinds)
-        for r in self.timeline(baby_id):
-            if r.kind in kinds and (where is None or where(r)):
-                return r
-        return None
-
-    def active_session(self, baby_id: str) -> Record | None:
-        return self.latest(baby_id, SESSION_KINDS, lambda r: r.ended_at is None)
-
-    def started_since(
-        self, baby_id: str, kinds: Iterable[str], start: datetime
-    ) -> list[Record]:
-        kinds = set(kinds)
-        out: list[Record] = []
-        for r in self.timeline(baby_id):
-            if r.started_at < start:
-                break
-            if r.kind in kinds:
-                out.append(r)
-        return out
+        return await self._run(run)

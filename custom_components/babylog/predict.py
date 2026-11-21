@@ -30,7 +30,7 @@ from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any
 
 from .const import KIND_BOTTLE, KIND_FEEDING, KIND_SLEEP
-from .store import Record
+from .record import Record
 
 Q_LOW, Q_MID, Q_HIGH = 0.15, 0.5, 0.85
 

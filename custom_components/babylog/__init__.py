@@ -1,4 +1,10 @@
-"""Junior baby log: records synced from the iOS app, plus latest-state sensors."""
+"""Junior baby log: records synced from the iOS app, plus latest-state sensors.
+
+The records live in /config/babylog/babylog.db (store.py, db.py), which Home
+Assistant backups include (backup.py keeps the file consistent while they copy
+it). Removing the integration leaves the database in place; adding it again
+picks the records up.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +16,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
@@ -22,6 +29,7 @@ from .const import BINARY_SENSOR_KEYS, DOMAIN, PANEL_URL_PATH, SENSOR_KEYS, STAT
 from .entity import device_identifier
 from .pairing import async_setup_pairing
 from .services import async_register_services
+from .db import DatabaseError
 from .store import BabyLogStore
 from .views import BabyLogBackupView
 
@@ -55,14 +63,18 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: BabyLogConfigEntry) -> bool:
-    store = BabyLogStore(hass, entry.entry_id)
-    await store.async_load()
+    store = BabyLogStore(hass)
+    try:
+        await store.async_open()
+    except DatabaseError as err:
+        raise ConfigEntryError(f"Can't open the baby log database: {err}") from err
     entry.runtime_data = store
+    entry.async_on_unload(store.async_close)
 
     # Sensors recompute on record changes; only the "today" totals depend on
     # the clock, and just at local midnight.
     entry.async_on_unload(
-        async_track_time_change(hass, store.async_notify, hour=0, minute=0, second=0)
+        async_track_time_change(hass, store.async_refresh, hour=0, minute=0, second=0)
     )
 
     @callback
@@ -109,9 +121,4 @@ def _remove_retired_entities(hass: HomeAssistant, entry: BabyLogConfigEntry) -> 
 
 async def async_unload_entry(hass: HomeAssistant, entry: BabyLogConfigEntry) -> bool:
     frontend.async_remove_panel(hass, PANEL_URL_PATH)
-    await entry.runtime_data.async_flush()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-
-
-async def async_remove_entry(hass: HomeAssistant, entry: BabyLogConfigEntry) -> None:
-    await BabyLogStore(hass, entry.entry_id).async_remove()

@@ -3,3 +3,7 @@ __pycache__/
 .DS_Store
 *.json.bak
 junior-backup*.json
+.venv/
+.pytest_cache/
+.ruff_cache/
+mise.local.toml

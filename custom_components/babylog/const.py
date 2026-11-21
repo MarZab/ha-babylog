@@ -4,7 +4,9 @@ from __future__ import annotations
 
 DOMAIN = "babylog"
 
-STORAGE_VERSION = 1
+# The database: /config/babylog/babylog.db (the folder may hold more files later).
+DB_FOLDER = "babylog"
+DB_FILE = "babylog.db"
 
 KIND_FEEDING = "feeding"
 KIND_SLEEP = "sleep"

@@ -18,11 +18,12 @@ statistics and a 16-hour prediction, and a dashboard card.
 - **Junior panel** in the sidebar: day / week / month statistics, a 24-hour
   rhythm chart per day and a Gantt chart of the last 4 and next 16 hours.
 - **Dashboard card** `custom:junior-card`.
-- **Backups**: import and export in the app's backup format; nothing is ever
-  deleted (soft deletes with full version history).
+- **Stored in SQLite** (`/config/babylog/babylog.db`), included in Home
+  Assistant backups; nothing is ever deleted (soft deletes with full version
+  history). Import and export in the app's backup format.
 - Several babies, each with their own device.
 
-All data stays in your Home Assistant (`.storage/babylog.*`).
+All data stays in your Home Assistant (`/config/babylog/`).
 
 ## Installation
 
@@ -158,7 +159,34 @@ On several months of real logs the real time fell inside the window about two
 times in three, with windows around 1.5 hours wide. `scripts/backtest.py`
 replays the predictor over a backup file.
 
-## Backups
+## Data and backups
+
+Everything (babies, records, every older version of a record) is in one SQLite
+database, `/config/babylog/babylog.db`. The folder is part of every Home
+Assistant backup (Settings → System → Backups); restoring a backup brings the
+log back as it was. While a backup runs, babylog holds new writes (a sync
+from the phone waits) so the backup copies a complete file; you can also open
+a copy with any SQLite tool.
+
+Removing the integration keeps the database; adding it again picks the records
+up. To start over, remove the integration and delete `/config/babylog/`
+yourself.
+
+### Moving from 0.1 (JSON storage)
+
+0.1 kept the log in `.storage/babylog.<entry id>`. 0.2 doesn't read that file;
+move the data with an export and an import (version history is not carried
+over, soft-deleted entries are):
+
+1. On 0.1, for each baby: `babylog.export` with `include_deleted: true` (or
+   `GET /api/babylog/backup?baby_id=…&include_deleted=1`) and save the file.
+2. Update to 0.2 and restart Home Assistant.
+3. For each file: Configure → **Import backup**, *Merge* (or
+   `babylog.import` with `mode: merge`). Deleted entries arrive deleted.
+
+The old `.storage/babylog.*` file is left alone.
+
+### App backup files
 
 - **Import**: Configure → **Import backup** takes a file saved by the app (or
   exported here). *Merge* adds entries Home Assistant doesn't have; *Replace*
@@ -168,8 +196,7 @@ replays the predictor over a backup file.
   be imported by the app.
 
 Nothing is ever deleted: a delete is a new version with `deleted_at`, and every
-replaced or out-of-date version is kept in the record's history. Removing the
-integration deletes its storage.
+replaced or out-of-date version is kept in the record's history.
 
 ## Actions
 
@@ -223,14 +250,20 @@ Record:
 ## Development
 
 ```sh
-docker compose up -d                 # Home Assistant on http://localhost:8123 (TZ from your shell)
+docker compose up -d                 # Home Assistant on http://localhost:8123 (TZ from your shell; HA_PORT for another port)
 python3 scripts/e2e.py [--restart]   # onboards a throwaway user dev/devdevdev, adds the integration, runs the checks
 python3 scripts/seed.py              # a few weeks of demo data for a "Demo" baby
 docker compose down -v               # wipe the dev instance
+
+mise run install && mise run test    # unit tests (pytest-homeassistant-custom-component), `mise run lint`
 ```
 
 The integration folder is mounted read-only; run `docker compose restart`
-after changes. CI runs hassfest, the HACS validation and the end-to-end checks.
+after changes. A backup restore can't run on those mounts, so the backup check
+has its own setup (see `docker-compose.restore.yml`):
+`COMPOSE_FILE=docker-compose.yml:docker-compose.restore.yml docker compose up -d && python3 scripts/e2e.py --backup`
+(with the same `COMPOSE_FILE`). CI runs hassfest, the HACS validation, lint,
+the unit tests and both end-to-end runs.
 
 Releases: bump `version` in `manifest.json`, tag `vX.Y.Z` and publish a GitHub
 release; HACS offers the release to users.

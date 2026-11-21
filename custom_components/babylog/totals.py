@@ -3,33 +3,31 @@
 `*_pct` is today so far as a percentage of the average full day over the
 previous 7 days (only days with any entries count, so a gap in logging doesn't
 drag the average down). Recomputed on every change and at midnight.
+
+The functions take a baby's live records covering the days they look at
+(`BabyLogStore.between`).
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from collections.abc import Iterable
+from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 
-from homeassistant.util import dt as dt_util
-
 from .const import KIND_BOTTLE, KIND_FEEDING, KIND_SLEEP
-from .store import BabyLogStore
+from .record import Record
 
 BASELINE_DAYS = 7
 
 
-def milk_between(store: BabyLogStore, baby_id: str, start: datetime, end: datetime) -> int:
-    return sum(
-        r.amount_ml or 0
-        for r in store.for_baby(baby_id)
-        if r.kind == KIND_BOTTLE and start <= r.started_at < end
-    )
+def milk_between(records: Iterable[Record], start: datetime, end: datetime) -> int:
+    return sum(r.amount_ml or 0 for r in records if r.kind == KIND_BOTTLE and start <= r.started_at < end)
 
 
-def sleep_between(store: BabyLogStore, baby_id: str, start: datetime, end: datetime) -> float:
+def sleep_between(records: Iterable[Record], start: datetime, end: datetime) -> float:
     """Finished sleep overlapping [start, end)."""
     total = timedelta()
-    for r in store.for_baby(baby_id):
+    for r in records:
         if r.kind != KIND_SLEEP or r.ended_at is None:
             continue
         overlap = min(r.ended_at, end) - max(r.started_at, start)
@@ -44,10 +42,8 @@ def pct(today: float, baseline: list[float]) -> int | None:
     return round(100 * today / avg)
 
 
-def baseline_days(store: BabyLogStore, baby_id: str, before: date) -> list[tuple[datetime, datetime]]:
+def baseline_days(records: list[Record], before: date, tz: tzinfo) -> list[tuple[datetime, datetime]]:
     """The (up to) 7 local days before `before` that have any entries."""
-    tz = dt_util.get_default_time_zone()
-    records = store.for_baby(baby_id)
     days = []
     for back in range(1, BASELINE_DAYS + 1):
         d0 = datetime.combine(before - timedelta(days=back), time.min, tz)
@@ -57,31 +53,24 @@ def baseline_days(store: BabyLogStore, baby_id: str, before: date) -> list[tuple
     return days
 
 
-def today_totals(store: BabyLogStore, baby_id: str) -> dict[str, dict[str, Any]]:
-    """{"feeding": {...attrs}, "sleeping": {...attrs}}"""
-    tz = dt_util.get_default_time_zone()
-    today = dt_util.now().date()
+def today_totals(records: list[Record], today: date, tz: tzinfo) -> dict[str, dict[str, Any]]:
+    """{"feeding": {...attrs}, "sleeping": {...attrs}} from records covering
+    the 7 days before `today` and `today`."""
     start = datetime.combine(today, time.min, tz)
     end = start + timedelta(days=1)
+    past_days = baseline_days(records, today, tz)
 
-    records = store.for_baby(baby_id)
-    past_days = baseline_days(store, baby_id, today)
-
-    milk_today = milk_between(store, baby_id, start, end)
-    sleep_today = sleep_between(store, baby_id, start, end)
-    feeds_today = sum(
-        1 for r in records if r.kind in (KIND_FEEDING, KIND_BOTTLE) and start <= r.started_at < end
-    )
+    milk_today = milk_between(records, start, end)
+    sleep_today = sleep_between(records, start, end)
+    feeds_today = sum(1 for r in records if r.kind in (KIND_FEEDING, KIND_BOTTLE) and start <= r.started_at < end)
     return {
         "feeding": {
             "milk_today_ml": milk_today,
-            "milk_today_pct": pct(milk_today, [milk_between(store, baby_id, a, b) for a, b in past_days]),
+            "milk_today_pct": pct(milk_today, [milk_between(records, a, b) for a, b in past_days]),
             "feeds_today": feeds_today,
         },
         "sleeping": {
             "sleep_today_min": round(sleep_today),
-            "sleep_today_pct": pct(
-                sleep_today, [sleep_between(store, baby_id, a, b) for a, b in past_days]
-            ),
+            "sleep_today_pct": pct(sleep_today, [sleep_between(records, a, b) for a, b in past_days]),
         },
     }

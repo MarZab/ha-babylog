@@ -24,7 +24,6 @@ from homeassistant.util import dt as dt_util
 from . import BabyLogConfigEntry
 from .const import BINARY_SENSOR_KEYS, KIND_SLEEP
 from .entity import BabyLogEntity, async_add_per_baby
-from .totals import today_totals
 
 SLEEPING = BinarySensorEntityDescription(key="sleeping", translation_key="sleeping")
 FEED_WINDOW = BinarySensorEntityDescription(
@@ -50,11 +49,12 @@ async def async_setup_entry(
 
 class SleepingSensor(BabyLogEntity, BinarySensorEntity):
     def _recompute(self) -> Any:
-        active = self._store.active_session(self._baby_id)
+        if (state := self._store.state(self._baby_id)) is None:
+            self._attr_is_on, self._attr_extra_state_attributes = None, None
+            return None
+        active = state.active
         asleep = active if active and active.kind == KIND_SLEEP else None
-        last = self._store.latest(
-            self._baby_id, [KIND_SLEEP], lambda r: r.ended_at is not None
-        )
+        last = state.last_sleep
         since = asleep.started_at if asleep else (last.ended_at if last else None)
         self._attr_is_on = asleep is not None
         self._attr_extra_state_attributes = {
@@ -62,8 +62,8 @@ class SleepingSensor(BabyLogEntity, BinarySensorEntity):
             "last_sleep_minutes": int(last.duration.total_seconds() // 60)
             if last and last.duration
             else None,
-            **today_totals(self._store, self._baby_id)["sleeping"],
-            **self._store.prediction(self._baby_id).sleep_attrs(),
+            **state.totals["sleeping"],
+            **state.prediction.sleep_attrs(),
         }
         return (self._attr_is_on, self._attr_extra_state_attributes)
 
@@ -76,7 +76,8 @@ class FeedWindowSensor(BabyLogEntity, BinarySensorEntity):
     _unsub_timer: CALLBACK_TYPE | None = None
 
     def _recompute(self) -> Any:
-        band = self._store.prediction(self._baby_id).feed
+        state = self._store.state(self._baby_id)
+        band = state.prediction.feed if state else None
         now = dt_util.utcnow()
         self._attr_is_on = band is not None and band.contains(now)
         self._attr_extra_state_attributes = band.as_attrs("next_feed") if band else {}

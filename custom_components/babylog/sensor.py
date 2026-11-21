@@ -28,10 +28,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import BabyLogConfigEntry
-from .const import KIND_BOTTLE, KIND_DIAPER, KIND_FEEDING, SENSOR_KEYS
+from .const import KIND_BOTTLE, KIND_FEEDING, SENSOR_KEYS
 from .entity import BabyLogEntity, async_add_per_baby
-from .store import BabyLogStore, Record
-from .totals import today_totals
+from .record import Record
+from .store import BabyLogStore, BabyState
 
 FEED_KINDS = (KIND_FEEDING, KIND_BOTTLE)
 
@@ -44,11 +44,7 @@ DIAPER_STATES = ["wet", "poopy", "both"]
 @dataclass(frozen=True)
 class Ctx:
     store: BabyLogStore
-    baby_id: str
-
-    def latest(self, *kinds: str, where: Callable[[Record], bool] | None = None):
-        return self.store.latest(self.baby_id, kinds, where)
-
+    state: BabyState
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -66,7 +62,7 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _active_feed(c: Ctx) -> Record | None:
-    active = c.store.active_session(c.baby_id)
+    active = c.state.active
     return active if active and active.kind in FEED_KINDS else None
 
 
@@ -83,7 +79,7 @@ def _feeding(c: Ctx) -> str:
 
 def _feeding_attrs(c: Ctx) -> dict[str, Any]:
     active = _active_feed(c)
-    last = c.latest(*FEED_KINDS, where=lambda r: r.ended_at is not None)
+    last = c.state.last_feed
     since = active.started_at if active else (last.ended_at if last else None)
     return {
         "since": _iso(since),
@@ -93,8 +89,8 @@ def _feeding_attrs(c: Ctx) -> dict[str, Any]:
         "last_amount_ml": last.amount_ml if last else None,
         # Sync health at a glance: when the app last pushed anything.
         "last_sync": _iso(c.store.last_sync),
-        **today_totals(c.store, c.baby_id)["feeding"],
-        **c.store.prediction(c.baby_id).feed_attrs(),
+        **c.state.totals["feeding"],
+        **c.state.prediction.feed_attrs(),
     }
 
 
@@ -105,8 +101,8 @@ def _diaper_type(record: Record) -> str:
 
 
 def _diaper_attrs(c: Ctx) -> dict[str, Any]:
-    last = c.latest(KIND_DIAPER)
-    poop = c.latest(KIND_DIAPER, where=lambda r: r.pooped)
+    last = c.state.last_diaper
+    poop = c.state.last_poop
     return {
         "since": _iso(last.started_at) if last else None,
         "last_poop": _iso(poop.started_at) if poop else None,
@@ -127,7 +123,7 @@ DESCRIPTIONS: tuple[BabyLogSensorDescription, ...] = (
         translation_key="diaper",
         device_class=SensorDeviceClass.ENUM,
         options=DIAPER_STATES,
-        value_fn=lambda c: _diaper_type(d) if (d := c.latest(KIND_DIAPER)) else None,
+        value_fn=lambda c: _diaper_type(d) if (d := c.state.last_diaper) else None,
         attrs_fn=_diaper_attrs,
     ),
 )
@@ -151,7 +147,10 @@ class BabyLogSensor(BabyLogEntity, SensorEntity):
     entity_description: BabyLogSensorDescription
 
     def _recompute(self) -> Any:
-        ctx = Ctx(self._store, self._baby_id)
+        if (state := self._store.state(self._baby_id)) is None:
+            self._attr_native_value, self._attr_extra_state_attributes = None, None
+            return None
+        ctx = Ctx(self._store, state)
         self._attr_native_value = self.entity_description.value_fn(ctx)
         self._attr_extra_state_attributes = self.entity_description.attrs_fn(ctx)
         return (self._attr_native_value, self._attr_extra_state_attributes)

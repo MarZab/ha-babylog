@@ -34,7 +34,7 @@ from homeassistant.helpers.selector import (
 
 from .const import DOMAIN
 from .pairing import app_link, async_pairing_url, async_reset_pairing
-from .services import import_into
+from .services import async_import
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -117,7 +117,7 @@ class BabyLogOptionsFlow(OptionsFlow):
                 data = await self.hass.async_add_executor_job(
                     _read_upload, self.hass, user_input["file"]
                 )
-                result = import_into(
+                result = await async_import(
                     store, data, None if baby == BABY_AUTO else baby, user_input["mode"]
                 )
             except (ValueError, ServiceValidationError) as err:

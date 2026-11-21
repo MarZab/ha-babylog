@@ -124,4 +124,4 @@ async def _handle(hass: HomeAssistant, webhook_id: str, request: web.Request) ->
         return _error(str(err))
     except ServiceValidationError as err:
         return _error(str(err), 503)
-    return web.json_response(run(store, data))
+    return web.json_response(await run(store, data))

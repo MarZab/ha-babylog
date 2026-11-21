@@ -14,13 +14,14 @@ from __future__ import annotations
 import argparse
 from datetime import UTC, datetime, timedelta
 import json
+import os
 from pathlib import Path
 import random
 import sys
 import urllib.request
 import uuid
 
-BASE = "http://localhost:8123"
+BASE = f"http://localhost:{os.environ.get('HA_PORT', '8123')}"
 ROOT = Path(__file__).resolve().parent.parent
 BABY = "DE000000-0000-4000-8000-00000000DE00"
 

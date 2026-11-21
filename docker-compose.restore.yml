@@ -1,0 +1,12 @@
+# For `scripts/e2e.py --backup`: a restore empties /config, which fails on the
+# bind mounts of docker-compose.yml. This keeps /config a plain volume; e2e.py
+# copies configuration.yaml and the integration into it.
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.restore.yml docker compose up -d
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.restore.yml python3 scripts/e2e.py --backup
+services:
+  homeassistant:
+    volumes: !reset
+      - ha-restore-config:/config
+
+volumes:
+  ha-restore-config:

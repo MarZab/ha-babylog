@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 import voluptuous as vol
@@ -24,7 +24,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from .backup import export_backup, parse_backup
+from .app_backup import export_backup, parse_backup
 from .const import (
     DOMAIN,
     KINDS,
@@ -35,9 +35,11 @@ from .const import (
     SERVICE_STATS,
     SERVICE_UPSERT,
 )
-from .predict import backtest, forecast
-from .stats import compute_stats
-from .store import BabyLogStore
+from .predict import backtest, forecast, predict
+from .stats import compute_stats, stats_range
+from .store import PREDICT_DAYS, BabyLogStore
+
+BACKTEST_DAYS = 7
 
 _ID = vol.All(cv.string, vol.Length(min=1, max=64))
 
@@ -133,16 +135,17 @@ def resolve_baby(
     )
 
 
-def export_for(
-    store: BabyLogStore, baby_id: str | None, include_deleted: bool = False
+async def async_export(
+    hass: HomeAssistant, store: BabyLogStore, baby_id: str | None, include_deleted: bool = False
 ) -> dict[str, Any]:
     baby_id = resolve_baby(store, baby_id)
     if baby_id not in store.babies:
         raise ServiceValidationError(f"Unknown baby_id: {baby_id}")
-    return export_backup(store, baby_id, include_deleted)
+    records = await hass.async_add_executor_job(store.for_baby, baby_id, include_deleted)
+    return export_backup(records, baby_id, store.babies.get(baby_id), include_deleted)
 
 
-def import_into(
+async def async_import(
     store: BabyLogStore, data: Any, baby_id: str | None, mode: str
 ) -> dict[str, Any]:
     try:
@@ -150,22 +153,37 @@ def import_into(
     except vol.Invalid as err:
         raise ServiceValidationError(f"Not a valid Junior backup: {err}") from err
     baby_id = resolve_baby(store, baby_id, backup)
-    if (baby := backup.get("baby")) and baby.get("name"):
-        store.async_set_baby(baby_id, baby["name"])
-    result = store.async_import(baby_id, records, replace_all=mode == "replace")
+    baby = backup.get("baby") or {}
+    result = await store.async_import(baby_id, records, replace_all=mode == "replace", name=baby.get("name"))
     return {"baby_id": baby_id, **result}
+
+
+def _stats(store: BabyLogStore, baby_id: str, start: date, days: int) -> dict[str, Any]:
+    """The panel's data. Runs in the executor; queries only what it shows."""
+    now = dt_util.utcnow()
+    tz = dt_util.get_default_time_zone()
+    result = compute_stats(
+        store.between(baby_id, *stats_range(start, days, tz)), store.babies, baby_id, start, days, now, tz
+    )
+    recent = store.window(baby_id, now - timedelta(days=PREDICT_DAYS))
+    result["prediction"] = predict(recent, now, tz).as_dict()
+    result["forecast"] = forecast(recent, now, tz)
+    result["accuracy"] = backtest(
+        store.window(baby_id, now - timedelta(days=BACKTEST_DAYS + PREDICT_DAYS)), now, tz, BACKTEST_DAYS
+    )
+    return result
 
 
 @callback
 def async_register_services(hass: HomeAssistant) -> None:
     async def upsert(call: ServiceCall) -> ServiceResponse:
-        return get_store(hass).async_upsert(call.data["records"], call.data["babies"])
+        return await get_store(hass).async_upsert(call.data["records"], call.data["babies"])
 
     async def delete(call: ServiceCall) -> ServiceResponse:
-        return get_store(hass).async_delete(call.data["ids"], call.data.get("deleted_at"))
+        return await get_store(hass).async_delete(call.data["ids"], call.data.get("deleted_at"))
 
     async def list_records(call: ServiceCall) -> ServiceResponse:
-        return get_store(hass).async_list(
+        return await get_store(hass).async_list(
             call.data.get("since"),
             call.data["summary"],
             call.data.get("baby_id"),
@@ -173,12 +191,13 @@ def async_register_services(hass: HomeAssistant) -> None:
         )
 
     async def export(call: ServiceCall) -> ServiceResponse:
-        return export_for(
+        return await async_export(
+            hass,
             get_store(hass), call.data.get("baby_id"), call.data["include_deleted"]
         )
 
     async def import_backup(call: ServiceCall) -> ServiceResponse:
-        return import_into(
+        return await async_import(
             get_store(hass),
             call.data["backup"],
             call.data.get("baby_id"),
@@ -192,16 +211,7 @@ def async_register_services(hass: HomeAssistant) -> None:
             raise ServiceValidationError("No babies yet: sync from the app first")
         days = call.data["days"]
         start = call.data.get("start") or dt_util.now().date() - timedelta(days=days - 1)
-        now = dt_util.utcnow()
-        result = compute_stats(store, baby_id, start, days, now)
-        result["prediction"] = store.prediction(baby_id).as_dict()
-        result["forecast"] = await hass.async_add_executor_job(
-            forecast, store.for_baby(baby_id), now, dt_util.get_default_time_zone()
-        )
-        result["accuracy"] = await hass.async_add_executor_job(
-            backtest, store.for_baby(baby_id), now, dt_util.get_default_time_zone()
-        )
-        return result
+        return await hass.async_add_executor_job(_stats, store, baby_id, start, days)
 
     register = hass.services.async_register
     register(DOMAIN, SERVICE_UPSERT, upsert, UPSERT_SCHEMA, SupportsResponse.OPTIONAL)

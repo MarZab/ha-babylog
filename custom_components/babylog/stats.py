@@ -7,14 +7,12 @@ days they cover; an active session runs to "now".
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 
-from homeassistant.util import dt as dt_util
-
 from .const import KIND_BOTTLE, KIND_COMMENT, KIND_DIAPER, KIND_FEEDING, KIND_SLEEP
-from .store import BabyLogStore, Record
-from .totals import baseline_days, milk_between, pct, sleep_between
+from .record import Record
+from .totals import BASELINE_DAYS, baseline_days, milk_between, pct, sleep_between
 
 # Sleep inside [NIGHT_START, 24:00) or [00:00, NIGHT_END) counts as night sleep.
 NIGHT_START = time(19, 0)
@@ -37,10 +35,23 @@ def _feed_type(r: Record) -> str:
     return r.side if r.side in ("left", "right") else "breast"
 
 
+def stats_range(start: date, days: int, tz: tzinfo) -> tuple[datetime, datetime]:
+    """The records `compute_stats` needs: [start - 7 days, start + days)."""
+    d0 = datetime.combine(start - timedelta(days=BASELINE_DAYS), time.min, tzinfo=tz)
+    return d0, datetime.combine(start + timedelta(days=days), time.min, tzinfo=tz)
+
+
 def compute_stats(
-    store: BabyLogStore, baby_id: str, start: date, days: int, now: datetime
+    records: list[Record],
+    babies: dict[str, str],
+    baby_id: str,
+    start: date,
+    days: int,
+    now: datetime,
+    tz: tzinfo,
 ) -> dict[str, Any]:
-    tz = dt_util.get_default_time_zone()
+    """`records`: the baby's live records overlapping `stats_range`."""
+    all_records = records
     bounds = [
         datetime.combine(start + timedelta(days=i), time.min, tzinfo=tz)
         for i in range(days + 1)
@@ -55,7 +66,7 @@ def compute_stats(
     records = sorted(
         (
             r
-            for r in store.for_baby(baby_id)
+            for r in all_records
             if r.started_at < range_end and end_of(r) >= range_start
         ),
         key=lambda r: r.started_at,
@@ -160,13 +171,13 @@ def compute_stats(
 
     # Per-day average of the range vs the week before it (for a single day:
     # that day, so far if it's today).
-    baseline = baseline_days(store, baby_id, start)
+    baseline = baseline_days(all_records, start, tz)
     summary = {
         "milk_pct": pct(
-            total("milk_ml") / n, [milk_between(store, baby_id, a, b) for a, b in baseline]
+            total("milk_ml") / n, [milk_between(all_records, a, b) for a, b in baseline]
         ),
         "sleep_pct": pct(
-            total("sleep_min") / n, [sleep_between(store, baby_id, a, b) for a, b in baseline]
+            total("sleep_min") / n, [sleep_between(all_records, a, b) for a, b in baseline]
         ),
         "milk_ml": total("milk_ml"),
         "milk_ml_per_day": round(total("milk_ml") / n),
@@ -190,8 +201,8 @@ def compute_stats(
     }
 
     return {
-        "baby": {"id": baby_id, "name": store.babies.get(baby_id)},
-        "babies": [{"id": i, "name": name} for i, name in store.babies.items()],
+        "baby": {"id": baby_id, "name": babies.get(baby_id)},
+        "babies": [{"id": i, "name": name} for i, name in babies.items()],
         "start": start.isoformat(),
         "days": out_days,
         "segments": segments,

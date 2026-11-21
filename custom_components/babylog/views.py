@@ -15,7 +15,7 @@ from homeassistant.components.http import KEY_HASS, HomeAssistantView
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
-from .services import export_for, get_store, import_into
+from .services import async_export, async_import, get_store
 
 
 class BabyLogBackupView(HomeAssistantView):
@@ -26,7 +26,8 @@ class BabyLogBackupView(HomeAssistantView):
     async def get(self, request: web.Request) -> web.Response:
         hass = request.app[KEY_HASS]
         try:
-            backup = export_for(
+            backup = await async_export(
+                hass,
                 get_store(hass),
                 request.query.get("baby_id"),
                 request.query.get("include_deleted") in ("1", "true"),
@@ -52,9 +53,7 @@ class BabyLogBackupView(HomeAssistantView):
         except ValueError:
             return self.json_message("Body must be JSON", HTTPStatus.BAD_REQUEST)
         try:
-            result = import_into(
-                get_store(hass), data, request.query.get("baby_id"), mode
-            )
+            result = await async_import(get_store(hass), data, request.query.get("baby_id"), mode)
         except ServiceValidationError as err:
             return self.json_message(str(err), HTTPStatus.BAD_REQUEST)
         return self.json(result)

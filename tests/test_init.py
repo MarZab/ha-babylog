@@ -1,0 +1,78 @@
+"""The integration: setup, sensors, services, unload and removal."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.babylog.const import DOMAIN
+from custom_components.babylog.db import SCHEMA_VERSION
+
+from .conftest import BABY, ago, record
+
+
+async def test_sync_creates_sensors(hass: HomeAssistant, entry: MockConfigEntry, db_path: Path) -> None:
+    assert entry.state is ConfigEntryState.LOADED
+    assert db_path.exists()
+
+    response = await hass.services.async_call(
+        DOMAIN,
+        "upsert",
+        {
+            "babies": [{"id": BABY, "name": "Ana"}],
+            "records": [
+                record("F", "feeding", started=ago(minutes=20), left_breast=True),
+                record("D", started=ago(hours=2), pooped=True),
+            ],
+        },
+        blocking=True,
+        return_response=True,
+    )
+    assert response == {"accepted": ["F", "D"], "stale": []}
+    await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.ana_feeding").state == "left"
+    assert hass.states.get("sensor.ana_diaper").state == "poopy"
+    assert hass.states.get("binary_sensor.ana_sleeping").state == "off"
+
+    listed = await hass.services.async_call(DOMAIN, "list", {}, blocking=True, return_response=True)
+    assert listed["count"] == 2
+
+    stats = await hass.services.async_call(DOMAIN, "stats", {"days": 7}, blocking=True, return_response=True)
+    assert stats["baby"] == {"id": BABY, "name": "Ana"}
+    assert sum(d["diapers"] for d in stats["days"]) == 1
+    assert {"prediction", "forecast", "accuracy"} <= stats.keys()
+
+
+async def test_records_survive_reload_and_removal(hass: HomeAssistant, entry: MockConfigEntry, db_path: Path) -> None:
+    await entry.runtime_data.async_upsert([record("A")], [{"id": BABY, "name": "Ana"}])
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.babies == {BABY: "Ana"}
+
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert db_path.exists()
+
+    again = MockConfigEntry(domain=DOMAIN, title="Junior Baby Log")
+    again.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(again.entry_id)
+    await hass.async_block_till_done()
+    assert (await again.runtime_data.async_list())["count"] == 1
+
+
+async def test_unusable_database_fails_setup(hass: HomeAssistant, db_path: Path) -> None:
+    import sqlite3
+
+    db_path.parent.mkdir(parents=True)
+    conn = sqlite3.connect(db_path)
+    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")
+    conn.close()
+
+    entry = MockConfigEntry(domain=DOMAIN, title="Junior Baby Log")
+    entry.add_to_hass(hass)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_ERROR

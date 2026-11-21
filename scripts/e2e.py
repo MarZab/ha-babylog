@@ -2,7 +2,11 @@
 """End-to-end checks for the babylog integration against the docker HA.
 
     docker compose up -d
-    python3 scripts/e2e.py [--restart]
+    python3 scripts/e2e.py [--restart] [--backup]
+
+HA_PORT selects the port (default 8123), for both docker compose and this
+script. `--backup` makes a Home Assistant backup, changes the log, restores the
+backup and checks the log is back as it was (HA restarts twice).
 
 Onboards HA on first run (user dev / devdevdev), adds the integration, then
 drives it over REST exactly like the iOS app will. Writes a short-lived
@@ -12,9 +16,12 @@ access token to .ha-token for ad-hoc curl use. Stdlib only.
 from __future__ import annotations
 
 import argparse
+import base64
 from datetime import UTC, datetime, timedelta
 import json
+import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import time
@@ -24,7 +31,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
-BASE = "http://localhost:8123"
+PORT = int(os.environ.get("HA_PORT", "8123"))
+BASE = f"http://localhost:{PORT}"
 CLIENT_ID = f"{BASE}/"
 USER, PASSWORD = "dev", "devdevdev"
 ROOT = Path(__file__).resolve().parent.parent
@@ -214,8 +222,121 @@ def reset_integration(token: str) -> None:
             "DELETE", f"/api/config/config_entries/entry/{entry['entry_id']}", token=token
         )
         assert status == 200, body
+    # Removing the integration keeps its database; this is the dev HA, so drop it.
+    compose("exec", "-T", "homeassistant", "rm", "-rf", "/config/babylog")
     ensure_integration(token)
     time.sleep(1)
+
+
+def install_into_volume() -> None:
+    """With docker-compose.restore.yml nothing is bind-mounted: copy the
+    configuration and the integration in, then restart HA to load them."""
+    if "docker-compose.restore.yml" not in os.environ.get("COMPOSE_FILE", ""):
+        sys.exit("--backup needs COMPOSE_FILE=docker-compose.yml:docker-compose.restore.yml (see that file)")
+    compose("exec", "-T", "homeassistant", "rm", "-rf", "/config/custom_components/babylog")
+    compose("exec", "-T", "homeassistant", "mkdir", "-p", "/config/custom_components")
+    compose("cp", "custom_components/babylog", "homeassistant:/config/custom_components/babylog")
+    compose("cp", "config/configuration.yaml", "homeassistant:/config/configuration.yaml")
+    compose("restart")
+    time.sleep(3)
+
+
+def compose(*args: str) -> str:
+    return subprocess.run(
+        ["docker", "compose", *args], cwd=ROOT, check=True, capture_output=True, text=True
+    ).stdout
+
+
+class WebSocket:
+    """Just enough of a WebSocket client for HA's API (stdlib only)."""
+
+    def __init__(self, token: str) -> None:
+        self.sock = socket.create_connection(("localhost", PORT), timeout=120)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall(
+            (
+                "GET /api/websocket HTTP/1.1\r\n"
+                f"Host: localhost:{PORT}\r\n"
+                "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            ).encode()
+        )
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += self.sock.recv(1)
+        assert b" 101 " in head.split(b"\r\n")[0], head
+        assert self.receive()["type"] == "auth_required"
+        self.send({"type": "auth", "access_token": token})
+        assert self.receive()["type"] == "auth_ok"
+        self.next_id = 1
+
+    def _read(self, n: int) -> bytes:
+        out = b""
+        while len(out) < n:
+            chunk = self.sock.recv(n - len(out))
+            if not chunk:
+                raise ConnectionError("websocket closed")
+            out += chunk
+        return out
+
+    def send(self, message: dict[str, Any]) -> None:
+        payload = json.dumps(message).encode()
+        head = bytearray([0x81])
+        if len(payload) < 126:
+            head.append(0x80 | len(payload))
+        elif len(payload) < 65536:
+            head += bytes([0x80 | 126]) + len(payload).to_bytes(2, "big")
+        else:
+            head += bytes([0x80 | 127]) + len(payload).to_bytes(8, "big")
+        mask = os.urandom(4)
+        self.sock.sendall(bytes(head) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def receive(self) -> dict[str, Any]:
+        data = b""
+        while True:
+            b0, b1 = self._read(2)
+            length = b1 & 0x7F
+            if length == 126:
+                length = int.from_bytes(self._read(2), "big")
+            elif length == 127:
+                length = int.from_bytes(self._read(8), "big")
+            payload = self._read(length)
+            opcode = b0 & 0x0F
+            if opcode == 0x8:
+                raise ConnectionError("websocket closed by HA")
+            if opcode in (0x9, 0xA):  # ping / pong
+                continue
+            data += payload
+            if b0 & 0x80:
+                return json.loads(data)
+
+    def call(self, message: dict[str, Any]) -> Any:
+        """Send a command and return its result, skipping unrelated events."""
+        msg_id = self.next_id
+        self.next_id += 1
+        self.send({**message, "id": msg_id})
+        while True:
+            reply = self.receive()
+            if reply.get("id") == msg_id and reply["type"] == "result":
+                if not reply["success"]:
+                    raise AssertionError(f"{message['type']}: {reply['error']}")
+                return reply["result"]
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+def wait_for_babylog(client: Client) -> None:
+    """Logged in again and babylog loaded after an HA restart."""
+    time.sleep(3)
+    wait_for_ha()
+    client.token = login()
+    for _ in range(60):
+        status, entries = request("GET", "/api/config/config_entries/entry?domain=babylog", token=client.token)
+        if status == 200 and entries and entries[0]["state"] == "loaded":
+            return
+        time.sleep(2)
+    sys.exit("babylog did not load after the restart")
 
 
 class Client:
@@ -266,7 +387,7 @@ def check(label: str, condition: bool, detail: Any = "") -> None:
     print(f"  ok  {label}")
 
 
-def run(client: Client, restart: bool) -> None:
+def run(client: Client, restart: bool, restore: bool = False) -> None:
     now = datetime.now(UTC).replace(microsecond=0)
     t = lambda minutes: now - timedelta(minutes=minutes)  # noqa: E731
     mod = iso(now)
@@ -614,15 +735,8 @@ def run(client: Client, restart: bool) -> None:
 
     if restart:
         print("restart persistence")
-        subprocess.run(["docker", "compose", "restart"], cwd=ROOT, check=True, capture_output=True)
-        time.sleep(3)
-        wait_for_ha()
-        client.token = login()
-        for _ in range(30):
-            status, _ = request("GET", "/api/states/sensor.junior_feeding", token=client.token)
-            if status == 200:
-                break
-            time.sleep(2)
+        compose("restart")
+        wait_for_babylog(client)
         check("records survive restart", live(client, BABY_A) == 5)
         check("uploaded import survives restart", live(client, BABY_B) == 2)
         check(
@@ -633,13 +747,102 @@ def run(client: Client, restart: bool) -> None:
         by_id = {r["id"]: r for r in res["records"]}
         check("soft deletes + history survive restart", by_id[comment["id"]]["deleted_at"] and by_id[diaper["id"]]["history"])
 
+    if restore:
+        check_backup_restore(client)
+
+
+def check_backup_restore(client: Client) -> None:
+    print("backup and restore")
+    before = client.call("list", {"include_history": True})
+    ws = WebSocket(client.token)
+    try:
+        for _ in range(120):  # blocked while HA is still starting
+            info = ws.call({"type": "backup/info"})
+            if info["state"] == "idle":
+                break
+            time.sleep(1)
+        known = {b["backup_id"] for b in info["backups"]}
+        ws.call(
+            {
+                "type": "backup/generate",
+                "agent_ids": ["backup.local"],
+                "include_database": False,
+                "name": "babylog e2e",
+            }
+        )
+        for _ in range(120):
+            info = ws.call({"type": "backup/info"})
+            new = [b for b in info["backups"] if b["backup_id"] not in known]
+            if new and info["state"] == "idle":
+                break
+            time.sleep(1)
+        else:
+            sys.exit("FAIL backup did not finish")
+        backup_id = new[0]["backup_id"]
+    finally:
+        ws.close()
+    check("backup created", bool(backup_id))
+
+    # The backup holds the database file on its own (no journal next to it).
+    archive = compose(
+        "exec", "-T", "homeassistant", "python3", "-c",
+        "import json,sys,tarfile,glob\n"
+        f"for path in glob.glob('/config/backups/*.tar'):\n"
+        "    with tarfile.open(path) as outer:\n"
+        "        meta = json.load(outer.extractfile('./backup.json'))\n"
+        f"        if meta['slug'] != {backup_id!r}:\n"
+        "            continue\n"
+        "        name = next(n for n in outer.getnames() if n.removeprefix('./') == 'homeassistant.tar.gz')\n"
+        "        inner = tarfile.open(fileobj=outer.extractfile(name), mode='r:gz')\n"
+        "        print('\\n'.join(inner.getnames()))\n",
+    )
+    names = {n.removeprefix("./") for n in archive.split()}
+    check("backup contains babylog.db", "data/babylog/babylog.db" in names, sorted(n for n in names if "babylog" in n))
+    check("no journal in the backup", not any(n.startswith("data/babylog/") and n != "data/babylog/babylog.db" and n != "data/babylog" for n in names), names)
+
+    # Change the log after the backup: restoring must undo this.
+    later = {
+        "id": str(uuid.uuid4()).upper(),
+        "baby_id": BABY_A,
+        "kind": "diaper",
+        "started_at": iso(datetime.now(UTC)),
+        "modified_at": iso(datetime.now(UTC)),
+        "wet": True,
+    }
+    client.call("upsert", {"records": [later]})
+    some = next(r["id"] for r in before["records"] if not r["deleted_at"])
+    client.call("delete", {"ids": [some]})
+
+    ws = WebSocket(client.token)
+    try:
+        ws.call(
+            {
+                "type": "backup/restore",
+                "backup_id": backup_id,
+                "agent_id": "backup.local",
+                "restore_database": False,
+                "restore_folders": [],
+                "restore_homeassistant": True,
+            }
+        )
+    except (ConnectionError, OSError):
+        pass  # HA may close the connection as it restarts
+    finally:
+        ws.close()
+    wait_for_babylog(client)
+    after = client.call("list", {"include_history": True})
+    check("restore brings the log back as it was", after == before, (len(before["records"]), len(after["records"])))
+
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--restart", action="store_true", help="also verify persistence across an HA restart")
+    parser.add_argument("--backup", action="store_true", help="also verify a backup restores the log (restarts HA)")
     parser.add_argument("--setup-only", action="store_true", help="onboard + add integration, skip checks")
     args = parser.parse_args()
 
+    if args.backup:
+        install_into_volume()
     wait_for_ha()
     token = login()
     (ROOT / ".ha-token").write_text(token)
@@ -649,11 +852,11 @@ def main() -> None:
         return
 
     # Nothing is ever deleted through the API, so start from a clean slate by
-    # removing and re-adding the integration (drops its storage and entities).
+    # removing and re-adding the integration and dropping the dev database.
     reset_integration(token)
     client = Client(token)
 
-    run(client, args.restart)
+    run(client, args.restart, args.backup)
     print(f"\n{passed} checks passed")
 
 
