@@ -13,7 +13,8 @@ Reads (each queries only the range it returns, in the executor):
 - `babylog/statistics`        totals per day, week or month, oldest first
 
 Writes (journal entries are the `comment` records the app syncs; through the
-store, so every change is a new version and the old one stays in history):
+store, so every change is a new version and the old one stays in history;
+`at` without a zone is Home Assistant's local time):
 - `babylog/comment/add`, `babylog/comment/update`, `babylog/comment/delete`
 
 Pages take a cursor from the previous answer (`next`) and return `next: null`
@@ -418,6 +419,14 @@ async def ws_statistics(hass: HomeAssistant, connection: websocket_api.ActiveCon
 # MARK: journal writes
 
 
+def _at(value: datetime) -> datetime:
+    """A time from the panel; without a zone it is Home Assistant's local time
+    (what a time input gives)."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=_tz())
+    return as_utc(value)
+
+
 def _text(value: Any) -> str:
     text = cv.string(value).strip()
     if not text:
@@ -446,7 +455,7 @@ async def ws_comment_add(hass: HomeAssistant, connection: websocket_api.ActiveCo
         "id": str(uuid.uuid4()).upper(),
         "baby_id": baby_id,
         "kind": KIND_COMMENT,
-        "started_at": as_utc(msg["at"]) if msg.get("at") else now,
+        "started_at": _at(msg["at"]) if msg.get("at") else now,
         "modified_at": now,
         "comment": msg["text"],
     }
@@ -475,6 +484,7 @@ async def _edit(connection: websocket_api.ActiveConnection, msg: dict[str, Any],
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "babylog/comment/update",
+        vol.Optional("baby_id"): cv.string,  # accepted (the panel sends it with every call); the id decides
         vol.Required("entry_id"): cv.string,
         vol.Optional("at"): cv.datetime,
         vol.Optional("text"): _text,
@@ -486,14 +496,16 @@ async def ws_comment_update(hass: HomeAssistant, connection: websocket_api.Activ
     if "text" in msg:
         changes["comment"] = msg["text"]
     if "at" in msg:
-        changes["started_at"] = as_utc(msg["at"])
+        changes["started_at"] = _at(msg["at"])
     if not changes:
         connection.send_error(msg["id"], "invalid_format", "nothing to change (text, at)")
         return
     await _edit(connection, msg, **changes)
 
 
-@websocket_api.websocket_command({vol.Required("type"): "babylog/comment/delete", vol.Required("entry_id"): cv.string})
+@websocket_api.websocket_command(
+    {vol.Required("type"): "babylog/comment/delete", vol.Optional("baby_id"): cv.string, vol.Required("entry_id"): cv.string}
+)
 @websocket_api.async_response
 async def ws_comment_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     await _edit(connection, msg)

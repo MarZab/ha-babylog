@@ -30,6 +30,17 @@ def _overlap(a0: datetime, a1: datetime, b0: datetime, b1: datetime) -> timedelt
     return max(timedelta(), min(a1, b1) - max(a0, b0))
 
 
+def _merge(spans: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    """Overlapping or touching spans joined."""
+    out: list[tuple[datetime, datetime]] = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
 def _feed_type(r: Record) -> str:
     if r.kind == KIND_BOTTLE:
         return "bottle"
@@ -99,6 +110,10 @@ def compute_stats(
 
     segments: list[dict[str, Any]] = []
     events: list[dict[str, Any]] = []
+    # Per day: the sleep and feed time spans, merged afterwards, so entries
+    # that overlap (logged twice, or a top-up during a feed) count once.
+    sleep_spans: list[list[tuple[datetime, datetime]]] = [[] for _ in range(days)]
+    feed_spans: list[list[tuple[datetime, datetime]]] = [[] for _ in range(days)]
 
     for r in records:
         r_end = end_of(r)
@@ -114,7 +129,6 @@ def compute_stats(
                 seg_start, seg_end = max(r.started_at, d0), min(r_end, d1)
                 if seg_end < seg_start or (seg_end == seg_start and not started_today):
                     continue
-                length = _minutes(seg_end - seg_start)
                 segments.append(
                     {
                         "day": i,
@@ -127,20 +141,14 @@ def compute_stats(
                     }
                 )
                 if r.kind == KIND_SLEEP:
-                    night = _overlap(
-                        seg_start, seg_end, d0, datetime.combine(d0.date(), NIGHT_END, tzinfo=tz)
-                    ) + _overlap(
-                        seg_start, seg_end, datetime.combine(d0.date(), NIGHT_START, tzinfo=tz), d1
-                    )
-                    day["sleep_min"] += length
-                    day["night_sleep_min"] += _minutes(night)
+                    sleep_spans[i].append((seg_start, seg_end))
                     if started_today:
                         day["sleeps"] += 1
                         day["longest_sleep_min"] = max(
                             day["longest_sleep_min"], _minutes(r_end - r.started_at)
                         )
                 else:
-                    day["feed_min"] += length
+                    feed_spans[i].append((seg_start, seg_end))
                     if started_today:
                         day["feeds"] += 1
                         day["feed_types"][_feed_type(r)] += 1
@@ -160,7 +168,16 @@ def compute_stats(
                     event["comment"] = r.comment
                 events.append(event)
 
-    for day in out_days:
+    for i, day in enumerate(out_days):
+        d0, d1 = bounds[i], bounds[i + 1]
+        nights = (
+            (d0, datetime.combine(d0.date(), NIGHT_END, tzinfo=tz)),
+            (datetime.combine(d0.date(), NIGHT_START, tzinfo=tz), d1),
+        )
+        sleep = _merge(sleep_spans[i])
+        day["sleep_min"] = sum(_minutes(b - a) for a, b in sleep)
+        day["night_sleep_min"] = sum(_minutes(_overlap(a, b, n0, n1)) for a, b in sleep for n0, n1 in nights)
+        day["feed_min"] = sum(_minutes(b - a) for a, b in _merge(feed_spans[i]))
         day["day_sleep_min"] = day["sleep_min"] - day["night_sleep_min"]
         for key in ("feed_min", "sleep_min", "night_sleep_min", "day_sleep_min", "longest_sleep_min"):
             day[key] = round(day[key])

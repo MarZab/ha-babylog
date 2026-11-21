@@ -108,7 +108,7 @@ async def test_journal_calendar_and_comment_writes(hass: HomeAssistant, ws, entr
     target = added[0]["id"]
     edited = await ws("babylog/comment/update", entry_id=target, text="edited", at=(DAY0 + timedelta(hours=11)).isoformat())
     assert edited["text"] == "edited" and edited["at"].startswith("2026-11-01T11:00")
-    await ws("babylog/comment/delete", entry_id=target)
+    await ws("babylog/comment/delete", entry_id=target, baby_id=BABY)  # the panel sends baby_id with every call
     assert (await ws.fail("babylog/comment/update", entry_id=target, text="x"))["code"] == "not_found"
     not_comment = days()[0].id
     assert (await ws.fail("babylog/comment/delete", entry_id=not_comment))["code"] == "not_found"
@@ -131,3 +131,21 @@ async def test_statistics_per_week_and_month(ws) -> None:
     assert sum(b["feeds"] for b in daily["buckets"] if b["start"] >= "2026-11-02") == second["feeds"]
     months = await ws("babylog/statistics", period="month")
     assert [b["start"] for b in months["buckets"]] == ["2026-10-01", "2026-11-01"]
+
+
+async def test_times_without_a_zone_are_local(hass: HomeAssistant, ws) -> None:
+    await hass.config.async_set_time_zone("Europe/Ljubljana")
+    added = await ws("babylog/comment/add", text="local", at="2026-11-03T14:00")
+    assert added["at"] == "2026-11-03T13:00:00+00:00" and added["date"] == "2026-11-03"
+    moved = await ws("babylog/comment/update", entry_id=added["id"], at="2026-11-03T23:30")
+    assert moved["at"] == "2026-11-03T22:30:00+00:00"
+
+
+async def test_overlapping_entries_count_once(ws, entry: MockConfigEntry) -> None:
+    """A sleep logged twice (overlapping) adds its time once to the day's totals."""
+    day = (await ws("babylog/day", date="2026-11-03"))["day"]
+    start = DAY0 + timedelta(days=2, hours=13, minutes=30)  # inside the 13:00-14:30 nap
+    await entry.runtime_data.async_upsert([record("dup", "sleep", started=start, ended_at=start + timedelta(hours=2))])
+    again = (await ws("babylog/day", date="2026-11-03"))["day"]
+    assert again["sleep_min"] == day["sleep_min"] + 60  # only 14:30-15:30 is new
+    assert again["sleeps"] == day["sleeps"] + 1

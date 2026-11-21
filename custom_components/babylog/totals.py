@@ -25,14 +25,18 @@ def milk_between(records: Iterable[Record], start: datetime, end: datetime) -> i
 
 
 def sleep_between(records: Iterable[Record], start: datetime, end: datetime) -> float:
-    """Finished sleep overlapping [start, end)."""
-    total = timedelta()
-    for r in records:
-        if r.kind != KIND_SLEEP or r.ended_at is None:
-            continue
-        overlap = min(r.ended_at, end) - max(r.started_at, start)
-        if overlap > timedelta():
-            total += overlap
+    """Finished sleep inside [start, end), overlapping entries counted once."""
+    spans = sorted(
+        (max(r.started_at, start), min(r.ended_at, end))
+        for r in records
+        if r.kind == KIND_SLEEP and r.ended_at is not None and r.ended_at > start and r.started_at < end
+    )
+    total, reach = timedelta(), start
+    for a, b in spans:
+        a = max(a, reach)
+        if b > a:
+            total += b - a
+            reach = b
     return total.total_seconds() / 60
 
 

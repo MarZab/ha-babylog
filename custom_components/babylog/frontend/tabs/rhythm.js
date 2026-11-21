@@ -1,11 +1,326 @@
-// Rhythm tab (placeholder until it is built).
+// Rhythm tab: one row per day, newest first. Each row is a 24 h strip
+// (sleep and feed bars, diaper and note markers, night shading) with the
+// day's totals. Scrolling down loads older days (`babylog/days` pages) until
+// the start of the log; clicking a row opens that day's Day tab.
+//
+// The strips use percentage coordinates (not a scaled viewBox) so they keep a
+// fixed height on any width and markers stay round.
 
-import { BASE_STYLE, JuniorTab, esc } from "../common.js";
+import { BASE_STYLE, C, FEED_LABEL, JuniorTab, clock, esc, hm, isoDate, legend, pad, parseDate } from "../common.js";
+
+const PAGE = 14;
+const pct = (min) => `${((Math.min(Math.max(min, 0), 1440) / 1440) * 100).toFixed(3)}%`;
+const width = (a, b) => `${(((Math.min(b, 1440) - Math.max(a, 0)) / 1440) * 100).toFixed(3)}%`;
+const hmm = (min) => {
+  const m = Math.round(min ?? 0);
+  return `${Math.floor(m / 60)}:${pad(m % 60)}`;
+};
+const toMin = (t) => {
+  const [a, b] = t.split(":").map(Number);
+  return a * 60 + b;
+};
+const nowMin = () => {
+  const d = new Date();
+  return d.getHours() * 60 + d.getMinutes();
+};
 
 class RhythmTab extends JuniorTab {
-  load() {
-    this.shadowRoot.innerHTML = `<style>${BASE_STYLE}</style><ha-card class="msg">${esc(this.ctx.baby?.name ?? "")}: Rhythm is coming.</ha-card>`;
+  constructor() {
+    super();
+    this.shadowRoot.addEventListener("click", (ev) => {
+      const row = ev.target.closest(".row[data-date]");
+      if (row) this.ctx.open("day", row.dataset.date);
+    });
+    this.shadowRoot.addEventListener("keydown", (ev) => {
+      const row = ev.target.closest?.(".row[data-date]");
+      if (row && (ev.key === "Enter" || ev.key === " ")) {
+        ev.preventDefault();
+        this.ctx.open("day", row.dataset.date);
+      }
+    });
+  }
+
+  connectedCallback() {
+    // Keep the "now" line moving while the tab is shown.
+    this._tick = setInterval(() => this._moveNow(), 60_000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._tick);
+    this._observer?.disconnect();
+    this._observer = null;
+  }
+
+  // MARK: data
+
+  async load() {
+    const token = (this._token = {});
+    this._days = new Map(); // date -> day, all loaded pages
+    this._next = undefined; // cursor for older days; null at the start of the log
+    this._loading = false;
+    this._error = null;
+    this._skeleton("Loading…");
+    try {
+      const page = await this.ctx.ws("babylog/days", { limit: PAGE });
+      if (token !== this._token) return;
+      this._apply(page, true);
+    } catch (err) {
+      if (token !== this._token) return;
+      this._skeleton(`Couldn't load: ${esc(err.message ?? err)}`);
+      return;
+    }
+    this._renderAll();
+  }
+
+  /** The app synced: reload the newest page, keep older pages and the scroll. */
+  async refresh() {
+    if (!this._days?.size) return this.load();
+    const token = this._token;
+    try {
+      const page = await this.ctx.ws("babylog/days", { limit: PAGE });
+      if (token !== this._token) return;
+      const before = new Set(this._days.keys());
+      this._apply(page, false);
+      for (const d of page.days) this._putRow(d, !before.has(d.date));
+      this._moveNow();
+    } catch (err) {
+      // Keep what is shown; the next sync tries again.
+    }
+  }
+
+  async _more() {
+    if (this._loading || !this._next) return;
+    const token = this._token;
+    this._loading = true;
+    this._footer();
+    try {
+      const page = await this.ctx.ws("babylog/days", { limit: PAGE, before: this._next });
+      if (token !== this._token) return;
+      this._apply(page, true);
+      const list = this.shadowRoot.getElementById("rows");
+      list?.insertAdjacentHTML("beforeend", page.days.map((d) => this._row(d)).join(""));
+      this._error = null;
+    } catch (err) {
+      if (token !== this._token) return;
+      this._error = err.message ?? String(err);
+    } finally {
+      if (token === this._token) {
+        this._loading = false;
+        this._footer();
+        this._watch();
+      }
+    }
+  }
+
+  /** Merge a page; `older` pages move the cursor, a refreshed first page only shortens it. */
+  _apply(page, older) {
+    this._night = page.night ?? this._night ?? { start: "19:00", end: "07:00" };
+    this._firstDay = page.first_day ?? null;
+    for (const d of page.days) this._days.set(d.date, d);
+    if (older || this._next === undefined) this._next = page.next;
+    else if (this._next && page.next && page.next < this._next) this._next = page.next;
+  }
+
+  // MARK: render
+
+  _skeleton(msg) {
+    this._observer?.disconnect();
+    this.shadowRoot.innerHTML = `<style>${BASE_STYLE}${STYLE}</style><ha-card class="msg">${msg}</ha-card>`;
+  }
+
+  _renderAll() {
+    const days = [...this._days.values()].sort((a, b) => (a.date < b.date ? 1 : -1));
+    if (!days.length) return this._skeleton("Nothing logged yet: sync from the Junior app first.");
+    const hours = [0, 3, 6, 9, 12, 15, 18, 21, 24]
+      .map((h) => `<span style="left:${pct(h * 60)}" class="${h === 0 ? "first" : h === 24 ? "last" : ""}">${pad(h % 24)}</span>`)
+      .join("");
+    this.shadowRoot.innerHTML = `<style>${BASE_STYLE}${STYLE}</style>
+      <ha-card class="card">
+        <div class="top">
+          ${legend([
+            ["Sleep", C.sleep],
+            ["Bottle", C.bottle],
+            ["Breast", C.breast],
+            ["Wet", C.wet],
+            ["Poopy", C.poopy],
+            ["Note", C.note],
+          ])}
+        </div>
+        <div class="axis grid-row">
+          <div class="date"></div>
+          <div class="hours">${hours}</div>
+          <div class="tot head-tot">
+            <span title="Milk">mL</span><span title="Sleep">Sleep</span><span title="Feeds">Feeds</span><span title="Wet diapers">Wet</span><span title="Poopy diapers">Poopy</span>
+          </div>
+        </div>
+        <div id="rows">${days.map((d) => this._row(d)).join("")}</div>
+        <div id="foot" class="foot"></div>
+        <div id="sentinel"></div>
+      </ha-card>`;
+    this._footer();
+    this._watch();
+  }
+
+  /** Replace a day's row in place, or put a new (newer) day at the top. */
+  _putRow(d, isNew) {
+    const list = this.shadowRoot.getElementById("rows");
+    if (!list) return;
+    const old = list.querySelector(`.row[data-date="${d.date}"]`);
+    const tpl = document.createElement("template");
+    tpl.innerHTML = this._row(d);
+    const el = tpl.content.firstElementChild;
+    if (old) old.replaceWith(el);
+    else if (isNew) {
+      const after = [...list.children].find((r) => r.dataset.date < d.date);
+      list.insertBefore(el, after ?? null);
+    }
+  }
+
+  _label(date) {
+    const today = isoDate(new Date());
+    const y = new Date();
+    y.setDate(y.getDate() - 1);
+    const lang = this.ctx.lang;
+    const day = parseDate(date);
+    const main =
+      date === today ? "Today" : date === isoDate(y) ? "Yesterday" : day.toLocaleDateString(lang, { weekday: "short" });
+    const opts = { day: "numeric", month: "short" };
+    if (day.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
+    return { main, sub: day.toLocaleDateString(lang, opts) };
+  }
+
+  _row(d) {
+    const today = d.date === isoDate(new Date());
+    const { main, sub } = this._label(d.date);
+    const ns = toMin(this._night.start), ne = toMin(this._night.end);
+    let svg = `<rect x="0" y="0" width="${pct(ne)}" height="100%" class="nightbg"/>`;
+    svg += `<rect x="${pct(ns)}" y="0" width="${width(ns, 1440)}" height="100%" class="nightbg"/>`;
+    svg += `<rect x="0" y="0" width="100%" height="100%" class="rowbg"/>`;
+    for (let h = 3; h < 24; h += 3) svg += `<line x1="${pct(h * 60)}" x2="${pct(h * 60)}" y1="0" y2="100%" class="tick"/>`;
+    for (const s of d.segments ?? []) {
+      const sleep = s.kind === "sleep";
+      const color = sleep ? C.sleep : C[s.type] ?? C.feed;
+      const tip = `${sleep ? "Sleep" : FEED_LABEL[s.type] ?? "Feed"} ${clock(s.start)}–${s.active ? "now" : clock(s.end)} (${hm(s.end - s.start)})${s.amount_ml ? `, ${s.amount_ml} mL` : ""}`;
+      const y = sleep ? "0" : "27%", h = sleep ? "100%" : "46%";
+      svg += `<svg x="${pct(s.start)}" y="${y}" width="${width(s.start, s.end)}" height="${h}" overflow="visible">
+        <rect width="100%" height="100%" rx="${sleep ? 4 : 3}" fill="${color}" class="seg ${s.active ? "active" : ""}"/>
+        <rect width="2.5" height="100%" rx="1" fill="${color}"/><title>${esc(tip)}</title></svg>`;
+    }
+    for (const e of d.events ?? []) {
+      if (e.kind === "diaper") {
+        const color = e.pooped ? C.poopy : C.wet;
+        const tip = `Diaper ${clock(e.minute)}: ${[e.wet && "wet", e.pooped && "poopy"].filter(Boolean).join(" + ")}`;
+        svg += `<svg x="${pct(e.minute)}" y="100%" width="1" height="1" overflow="visible"><circle cx="0" cy="-5.5" r="4.5" fill="${color}" class="marker"/><title>${esc(tip)}</title></svg>`;
+      } else if (e.kind === "comment") {
+        svg += `<svg x="${pct(e.minute)}" y="0" width="1" height="1" overflow="visible"><path d="M-4.5,0 h9 l-4.5,7 z" fill="${C.note}"/><title>${esc(`${clock(e.minute)} ${e.comment ?? ""}`)}</title></svg>`;
+      }
+    }
+    if (today) {
+      const x = pct(nowMin());
+      svg += `<rect x="${x}" y="0" width="${width(nowMin(), 1440)}" height="100%" class="future"/>`;
+      svg += `<line x1="${x}" x2="${x}" y1="-3" y2="100%" class="now"/>`;
+    }
+    const n = (v) => (v ? v : `<span class="zero">0</span>`);
+    return `<div class="row grid-row${today ? " today" : ""}" data-date="${d.date}" role="link" tabindex="0" title="Open ${esc(main)} ${esc(sub)}">
+      <div class="date"><b>${esc(main)}</b><span>${esc(sub)}</span></div>
+      <svg class="strip" preserveAspectRatio="none">${svg}</svg>
+      <div class="tot">
+        <span title="Milk"><i style="background:${C.bottle}"></i>${d.milk_ml ? Math.round(d.milk_ml) : `<span class="zero">0</span>`}<small>mL</small></span>
+        <span title="Sleep"><i style="background:${C.sleep}"></i>${hmm(d.sleep_min)}</span>
+        <span title="Feeds"><i style="background:${C.feed}"></i>${n(d.feeds)}</span>
+        <span title="Wet diapers"><i style="background:${C.wet}"></i>${n(d.wet)}</span>
+        <span title="Poopy diapers"><i style="background:${C.poopy}"></i>${n(d.poopy)}</span>
+      </div>
+    </div>`;
+  }
+
+  _moveNow() {
+    const row = this.shadowRoot.querySelector(`.row[data-date="${isoDate(new Date())}"]`);
+    if (!row) return;
+    const x = pct(nowMin());
+    row.querySelector(".now")?.setAttribute("x1", x);
+    row.querySelector(".now")?.setAttribute("x2", x);
+    const f = row.querySelector(".future");
+    f?.setAttribute("x", x);
+    f?.setAttribute("width", width(nowMin(), 1440));
+  }
+
+  _footer() {
+    const foot = this.shadowRoot.getElementById("foot");
+    if (!foot) return;
+    if (this._error) {
+      foot.innerHTML = `Couldn't load older days: ${esc(this._error)} <button class="btn" id="retry">Try again</button>`;
+      foot.querySelector("#retry").onclick = () => {
+        this._error = null;
+        this._more();
+      };
+    } else if (this._next) {
+      foot.innerHTML = this._loading ? `<span class="spinner"></span>` : "";
+    } else if (this._firstDay) {
+      const d = parseDate(this._firstDay).toLocaleDateString(this.ctx.lang, {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      });
+      foot.innerHTML = `The log starts on ${esc(d)}.`;
+    } else foot.innerHTML = "";
+  }
+
+  /** (Re)observe the sentinel: observe() reports the current state, so a
+   *  still-visible sentinel after a page loads asks for the next one. */
+  _watch() {
+    this._observer?.disconnect();
+    const sentinel = this.shadowRoot.getElementById("sentinel");
+    if (!sentinel || !this._next || this._error) return;
+    this._observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) this._more();
+    }, { rootMargin: "0px 0px 600px 0px" });
+    this._observer.observe(sentinel);
   }
 }
+
+const STYLE = `
+  :host { container-type:inline-size; }
+  .card { padding:12px 16px 8px; }
+  .top { display:flex; justify-content:flex-end; margin-bottom:6px; }
+  .grid-row { display:grid; grid-template-columns:84px minmax(0,1fr) auto; align-items:center; column-gap:12px; }
+  .axis { position:sticky; top:0; z-index:2; background:var(--ha-card-background, var(--card-background-color, white));
+    padding:6px 0 4px; border-bottom:1px solid var(--divider-color); margin-bottom:4px; }
+  .hours { position:relative; height:16px; }
+  .hours span { position:absolute; transform:translateX(-50%); font-size:12px; color:var(--secondary-text-color); }
+  .hours span.first { transform:none; }
+  .hours span.last { transform:translateX(-100%); }
+  .tot { display:grid; grid-template-columns:48px 48px 40px 34px 40px; text-align:right; font-size:13px; font-variant-numeric:tabular-nums; }
+  .tot > span { display:inline-flex; align-items:center; justify-content:flex-end; gap:4px; }
+  .tot small { display:none; font-size:11px; color:var(--secondary-text-color); margin-left:-2px; }
+  .tot i { width:8px; height:8px; border-radius:2px; display:none; flex:none; }
+  .head-tot { color:var(--secondary-text-color); font-size:12px; }
+  .zero { color:var(--disabled-text-color, var(--secondary-text-color)); }
+  .row { padding:3px 0; border-radius:6px; cursor:pointer; outline:none; }
+  .row:hover, .row:focus-visible { background:var(--secondary-background-color); }
+  .row:focus-visible { box-shadow:0 0 0 2px var(--primary-color) inset; }
+  .date { display:flex; flex-direction:column; line-height:1.15; font-size:13px; padding-left:4px; }
+  .date b { font-weight:500; }
+  .date span { color:var(--secondary-text-color); font-size:12px; }
+  .today .date b { color:var(--primary-color); }
+  .strip { width:100%; height:30px; display:block; overflow:visible; }
+  .tick { stroke:var(--divider-color); stroke-width:1; opacity:.7; }
+  .future { fill:var(--card-background-color, white); opacity:.45; }
+  .foot { text-align:center; color:var(--secondary-text-color); font-size:13px; padding:12px 0 6px; min-height:20px; }
+  #sentinel { height:1px; }
+  @container (max-width: 640px) {
+    .card { padding:10px 10px 6px; }
+    .top { justify-content:flex-start; }
+    .grid-row { grid-template-columns:minmax(0,1fr); row-gap:3px; }
+    .axis .date, .head-tot { display:none; }
+    .row { grid-template-columns:auto minmax(0,1fr); padding:6px 2px; }
+    .row .date { flex-direction:row; gap:6px; align-items:baseline; padding-left:2px; }
+    .row .strip { grid-column:1 / -1; grid-row:2; height:28px; }
+    .row .tot { display:flex; justify-content:flex-end; gap:9px; font-size:12px; }
+    .tot i { display:inline-block; }
+    .tot small { display:inline; }
+  }
+`;
 
 if (!customElements.get("junior-rhythm-tab")) customElements.define("junior-rhythm-tab", RhythmTab);
