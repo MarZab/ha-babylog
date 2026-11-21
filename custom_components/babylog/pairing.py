@@ -1,7 +1,10 @@
 """Phone pairing: a webhook that only speaks babylog sync.
 
 The app talks to `POST <webhook url>` with `{"action": "upsert" | "delete" |
-"list", ...}` (same fields as the actions) instead of using a long-lived
+"list", ...}` (same fields as the actions; `list` leaves photo entries out
+unless `include_photos`), `{"action": "photo_upload", "content_type", "data"
+(base64), "id"?, "baby_id"?, "at"?, "caption"?}` (returns the entry) or
+`{"action": "photo", "id", "size"?: "thumb"}` (returns the image), instead of using a long-lived
 access token, so a leaked pairing link exposes the baby log, not the house.
 With Nabu Casa the link is a cloudhook, reachable from anywhere without
 opening HA to the internet.
@@ -9,6 +12,8 @@ opening HA to the internet.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 from typing import Any
 from urllib.parse import quote
@@ -20,10 +25,12 @@ from homeassistant.components import cloud, webhook
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.network import NoURLAvailableError
 
 from .const import DOMAIN
 from .services import DELETE_SCHEMA, LIST_SCHEMA, UPSERT_SCHEMA, get_store
+from .views import download, upload
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -99,10 +106,42 @@ ACTIONS = {
     "list": (
         LIST_SCHEMA,
         lambda store, d: store.async_list(
-            d.get("since"), d["summary"], d.get("baby_id"), d["include_history"]
+            d.get("since"), d["summary"], d.get("baby_id"), d["include_history"], d["include_photos"]
         ),
     ),
 }
+
+
+PHOTO_UPLOAD_SCHEMA = vol.Schema(
+    {
+        vol.Optional("baby_id"): cv.string,
+        vol.Optional("id"): vol.All(cv.string, vol.Length(min=1, max=64)),
+        vol.Optional("at"): cv.string,
+        vol.Optional("default_at"): cv.string,
+        vol.Optional("modified_at"): cv.string,
+        vol.Optional("caption"): vol.Any(None, cv.string),
+        vol.Required("content_type"): cv.string,
+        vol.Required("data"): cv.string,  # base64
+    }
+)
+PHOTO_SCHEMA = vol.Schema({vol.Required("id"): cv.string, vol.Optional("size"): vol.In(["thumb", "full"])})
+
+
+async def _photo_action(hass: HomeAssistant, action: str, body: dict[str, Any]) -> web.StreamResponse:
+    """`photo_upload` (the image base64 in the JSON) and `photo` (the image's bytes back)."""
+    try:
+        if action == "photo":
+            data = PHOTO_SCHEMA(body)
+            return await download(hass, data["id"], data.get("size"))
+        data = PHOTO_UPLOAD_SCHEMA(body)
+        image = base64.b64decode(data.pop("data"), validate=True)
+    except vol.Invalid as err:
+        return _error(str(err))
+    except (binascii.Error, ValueError):
+        return _error("data must be base64")
+    return await upload(
+        hass, image, data.pop("content_type"), data, web.json_response, lambda message, status: _error(message, int(status))
+    )
 
 
 def _error(message: str, status: int = 400) -> web.Response:
@@ -114,8 +153,10 @@ async def _handle(hass: HomeAssistant, webhook_id: str, request: web.Request) ->
         body: Any = await request.json()
     except ValueError:
         return _error("Body must be JSON")
+    if isinstance(body, dict) and body.get("action") in ("photo_upload", "photo"):
+        return await _photo_action(hass, body.pop("action"), body)
     if not isinstance(body, dict) or body.get("action") not in ACTIONS:
-        return _error(f"action must be one of {', '.join(ACTIONS)}")
+        return _error(f"action must be one of {', '.join([*ACTIONS, 'photo_upload', 'photo'])}")
     schema, run = ACTIONS[body.pop("action")]
     try:
         data = schema(body)

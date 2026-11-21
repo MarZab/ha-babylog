@@ -1,4 +1,4 @@
-// Journal tab: every entry (notes, sleeps, feeds, diapers), newest first,
+// Journal tab: every entry (notes, photos, sleeps, feeds, diapers), newest first,
 // grouped by day, with an add box on top and filter chips. Infinite scroll to
 // the oldest entry. Drawing, adding, editing and deleting are the
 // <junior-journal> component's (../journal.js); this tab pages through
@@ -14,6 +14,7 @@ const FILTERS = [
   { id: "sleep", label: "Sleep", kinds: ["sleep"], color: C.sleep },
   { id: "feeds", label: "Feeds", kinds: ["feeding", "bottle"], color: C.bottle },
   { id: "diapers", label: "Diapers", kinds: ["diaper"], color: C.wet },
+  { id: "photos", label: "Photos", kinds: ["photo"], color: "#6fa8dc" },
 ];
 let FILTER = "all"; // kept while the panel is open
 

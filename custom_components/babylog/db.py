@@ -12,7 +12,11 @@ Tables:
 - `babies`   id -> display name
 - `records`  the current version of every entry (soft-deleted ones included)
 - `history`  every superseded or stale version, never removed
+- `photos`   the image file of each photo record (paths relative to the
+             database's folder: YYYY/MM/DD/<id>.<ext>, and a JPEG thumbnail)
 - `meta`     schema version, last sync
+
+Schema 2 added `photos`; opening a schema 1 database adds it.
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ import sqlite3
 import threading
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 MICROSECOND = timedelta(microseconds=1)
 
@@ -76,6 +80,15 @@ CREATE INDEX IF NOT EXISTS records_modified ON records (modified_at);
 CREATE INDEX IF NOT EXISTS records_baby_modified ON records (baby_id, modified_at);
 CREATE TABLE IF NOT EXISTS history (seq INTEGER PRIMARY KEY, {_COLUMNS});
 CREATE INDEX IF NOT EXISTS history_id ON history (id, modified_at);
+CREATE TABLE IF NOT EXISTS photos (
+    record_id TEXT PRIMARY KEY,
+    file TEXT NOT NULL,
+    thumb TEXT,
+    content_type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    width INTEGER,
+    height INTEGER
+);
 """
 
 _COLS = ", ".join(FIELDS)
@@ -210,6 +223,19 @@ class Database:
         with self._cursor() as conn:
             return conn.execute(f"SELECT COUNT(*) FROM records WHERE {where}", tuple(params)).fetchone()[0]
 
+    def photo(self, record_id: str) -> dict[str, Any] | None:
+        with self._cursor() as conn:
+            return self._photo(conn, record_id)
+
+    @staticmethod
+    def _photo(conn: sqlite3.Connection, record_id: str) -> dict[str, Any] | None:
+        row = conn.execute(
+            "SELECT record_id, file, thumb, content_type, size, width, height FROM photos WHERE record_id = ?", (record_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return dict(zip(("record_id", "file", "thumb", "content_type", "size", "width", "height"), row, strict=True))
+
     def history(self, ids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
         """Older versions per record id, oldest first."""
         ids = list(ids)
@@ -253,6 +279,16 @@ class Transaction:
             return False
         self._conn.execute(f"INSERT INTO history ({_COLS}) VALUES ({_MARKS})", row)
         return True
+
+    def photo(self, record_id: str) -> dict[str, Any] | None:
+        return Database._photo(self._conn, record_id)
+
+    def put_photo(self, photo: dict[str, Any]) -> None:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO photos (record_id, file, thumb, content_type, size, width, height)"
+            " VALUES (:record_id, :file, :thumb, :content_type, :size, :width, :height)",
+            photo,
+        )
 
     def set_baby(self, baby_id: str, name: str) -> None:
         self._conn.execute(

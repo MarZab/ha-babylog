@@ -19,7 +19,7 @@
 //
 // Times are Home Assistant's local time, shown and sent (without a zone).
 
-import { BASE_STYLE, C, esc, hm, parseDate } from "./common.js";
+import { BASE_STYLE, C, HA, esc, hm, parseDate, timeOf, today } from "./common.js";
 
 export const KINDS = {
   comment: { label: "Note", color: C.note },
@@ -27,8 +27,30 @@ export const KINDS = {
   feeding: { label: "Breast", color: C.feed, session: true },
   bottle: { label: "Bottle", color: C.bottle, session: true },
   diaper: { label: "Diaper", color: C.wet },
+  photo: { label: "Photo", color: "#6fa8dc" },
 };
 const ADD_KINDS = ["sleep", "feeding", "bottle", "diaper"];
+// Folded lists (the Day tab) show these kinds until "show all" is on; kept while the panel is open.
+let SHOW_ALL = false;
+// Signed photo URLs by "<id>|<size>" (auth/sign_path), for <img>.
+const SIGNED = new Map();
+
+/** Minutes from "1h 20m", "1:20", "80", "1h", "20m"; null when empty or unreadable. */
+export function parseDuration(text) {
+  const t = String(text ?? "").trim().toLowerCase();
+  if (!t) return null;
+  let m = t.match(/^(\d+):(\d{1,2})$/);
+  if (m) return Number(m[1]) * 60 + Number(m[2]);
+  m = t.match(/^(?:(\d+(?:[.,]\d+)?)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?$/);
+  if (m && (m[1] || m[2])) return Math.round(Number((m[1] ?? "0").replace(",", ".")) * 60 + Number(m[2] ?? 0));
+  m = t.match(/^\d+$/);
+  return m ? Number(t) : null;
+}
+const durationText = (min) => (min == null ? "" : min >= 60 ? `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, "0")}m` : `${min}m`);
+/** Minutes between two datetime-local values (same zone), or null. */
+const minutesBetween = (a, b) => (a && b ? Math.round((new Date(`${b}:00Z`) - new Date(`${a}:00Z`)) / 60000) : null);
+/** A datetime-local value plus minutes. */
+const addMinutes = (v, min) => new Date(new Date(`${v}:00Z`).getTime() + min * 60000).toISOString().slice(0, 16);
 
 /** Parts of an ISO time in Home Assistant's zone. */
 function parts(iso, tz) {
@@ -64,6 +86,95 @@ class JuniorJournal extends HTMLElement {
       ev.preventDefault();
       this._submit(ev.target.dataset.form);
     });
+    // Drop images anywhere on the list to add them as photos.
+    this.addEventListener("dragover", (ev) => {
+      if (!this._o?.add || ![...(ev.dataTransfer?.items ?? [])].some((i) => i.kind === "file")) return;
+      ev.preventDefault();
+      this.toggleAttribute("dropping", true);
+    });
+    this.addEventListener("dragleave", (ev) => {
+      if (!this.contains(ev.relatedTarget)) this.removeAttribute("dropping");
+    });
+    this.addEventListener("drop", (ev) => {
+      if (!this._o?.add) return;
+      ev.preventDefault();
+      this.removeAttribute("dropping");
+      this._upload([...(ev.dataTransfer?.files ?? [])]);
+    });
+    this.shadowRoot.addEventListener("change", (ev) => {
+      if (ev.target.id === "files") {
+        this._upload([...ev.target.files]);
+        ev.target.value = "";
+      }
+    });
+  }
+
+  // MARK: photos
+
+  async _signed(id, size) {
+    const key = `${id}|${size}`;
+    if (!SIGNED.has(key)) {
+      const path = `/api/babylog/photo/${encodeURIComponent(id)}${size === "thumb" ? "?size=thumb" : ""}`;
+      SIGNED.set(key, this._ctx.hass.callWS({ type: "auth/sign_path", path, expires: 24 * 3600 }).then((r) => r.path));
+    }
+    try {
+      return await SIGNED.get(key);
+    } catch (err) {
+      SIGNED.delete(key);
+      throw err;
+    }
+  }
+
+  _showPhotos() {
+    for (const img of this.shadowRoot.querySelectorAll("img[data-photo]:not([src])")) {
+      this._signed(img.dataset.photo, "thumb").then((src) => (img.src = src)).catch(() => img.classList.add("broken"));
+    }
+  }
+
+  async _open(id) {
+    const box = this.shadowRoot.getElementById("lightbox");
+    if (!box) return;
+    box.hidden = false;
+    box.querySelector("img").removeAttribute("src");
+    try {
+      box.querySelector("img").src = await this._signed(id, "full");
+    } catch {
+      box.hidden = true;
+    }
+  }
+
+  async _upload(files) {
+    const images = files.filter((f) => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name));
+    if (!images.length) {
+      this._noteError = files.length ? "Only images can be added as photos." : null;
+      return this._render();
+    }
+    this._uploading = images.length;
+    this._noteError = null;
+    this._render();
+    const caption = this._note.trim();
+    const errors = [];
+    for (const file of images) {
+      const q = new URLSearchParams({ baby_id: this._ctx.babyId, default_at: this._defaultAt() });
+      if (caption) q.set("caption", caption);
+      try {
+        const res = await this._ctx.hass.fetchWithAuth(`/api/babylog/photo?${q}`, {
+          method: "POST",
+          body: file,
+          headers: { "Content-Type": file.type || "application/octet-stream" },
+        });
+        if (!res.ok) errors.push(`${file.name}: ${(await res.json().catch(() => ({}))).message ?? res.statusText}`);
+      } catch (err) {
+        errors.push(`${file.name}: ${err.message ?? err}`);
+      }
+      this._uploading -= 1;
+      this._render();
+    }
+    if (caption && errors.length < images.length) this._note = "";
+    this._noteError = errors.length ? errors.join(" · ") : null;
+    this._uploading = 0;
+    this._render();
+    if (errors.length < images.length) this._changed();
   }
 
   set ctx(ctx) {
@@ -80,13 +191,13 @@ class JuniorJournal extends HTMLElement {
   }
 
   get _tz() {
-    return this._ctx?.hass?.config?.time_zone;
+    return HA.tz ?? this._ctx?.hass?.config?.time_zone;
   }
   get _lang() {
     return this._ctx?.lang ?? navigator.language;
   }
   _time(iso) {
-    return new Date(iso).toLocaleTimeString(this._lang, { hour: "2-digit", minute: "2-digit", timeZone: this._tz || undefined });
+    return timeOf(iso, this._lang);
   }
   _changed() {
     this.dispatchEvent(new CustomEvent("journal-changed", { bubbles: true, composed: true }));
@@ -110,7 +221,7 @@ class JuniorJournal extends HTMLElement {
     const k = KINDS[f.kind];
     const data = { at: f.at };
     if (k.session) data.end = f.end || null;
-    if (f.kind === "comment") data.text = f.text;
+    if (f.kind === "comment" || f.kind === "photo") data.text = f.text;
     else data.text = f.text.trim() || null;
     if (f.kind === "bottle") data.amount_ml = f.amount === "" ? null : Number(f.amount);
     if (f.kind === "feeding") Object.assign(data, { left_breast: f.left, right_breast: f.right });
@@ -176,10 +287,17 @@ class JuniorJournal extends HTMLElement {
     if (!el || el.disabled) return;
     const { act, id, day, kind } = el.dataset;
     if (act === "day") return this._ctx.open("day", day);
+    if (act === "photo") return this._open(id);
+    if (act === "close") {
+      this.shadowRoot.getElementById("lightbox").hidden = true;
+      return;
+    }
+    if (act === "pick") return this.shadowRoot.getElementById("files")?.click();
+    if (act === "fold") SHOW_ALL = !SHOW_ALL;
     if (act === "menu") this._menu = this._menu === id ? null : id;
     else if (act === "new") {
       this._form = {
-        mode: "add", kind, at: this._defaultAt(), end: "", text: this._note, wet: true, pooped: false, left: false, right: false,
+        mode: "add", kind, at: this._defaultAt(), end: "", dur: "", text: this._note, wet: true, pooped: false, left: false, right: false,
         amount: "", saving: false, error: null,
       };
       this._note = "";
@@ -188,6 +306,7 @@ class JuniorJournal extends HTMLElement {
       const e = this._entries.find((x) => x.id === id);
       this._form = {
         mode: "edit", id, kind: e.kind, at: local(e.at, this._tz), end: e.end ? local(e.end, this._tz) : "", text: e.text ?? "",
+        dur: e.end ? durationText(Math.round((new Date(e.end) - new Date(e.at)) / 60000)) : "",
         wet: !!e.wet, pooped: !!e.pooped, left: !!e.left_breast, right: !!e.right_breast, amount: e.amount_ml ?? "", saving: false, error: null,
       };
       this._menu = this._confirm = null;
@@ -196,7 +315,16 @@ class JuniorJournal extends HTMLElement {
     else if (act === "keep") this._confirm = this._menu = null;
     else if (act === "delete") return this._delete(id);
     else if (act === "toggle" && this._form) this._form[el.dataset.field] = !this._form[el.dataset.field];
-    else if (act === "now" && this._form) this._form[el.dataset.field] = local(new Date().toISOString(), this._tz);
+    else if (act === "now" && this._form) {
+      const f = this._form;
+      f.end = local(new Date().toISOString(), this._tz);
+      f.dur = durationText(minutesBetween(f.at, f.end));
+      const form = el.closest("form");
+      form.querySelector('[data-field="end"]').value = f.end;
+      form.querySelector('[data-field="dur"]').value = f.dur;
+      form.classList.add("has-end");
+      return;
+    }
     this._render();
     if (act === "new" || act === "edit") this.shadowRoot.querySelector("form.entry-form [data-focus]")?.focus();
   }
@@ -210,10 +338,26 @@ class JuniorJournal extends HTMLElement {
       autosize(ev.target);
       this.shadowRoot.querySelector("form.note")?.classList.toggle("has-text", !!this._note.trim());
     } else if (this._form) {
-      this._form[field] = ev.target.value;
+      const f = this._form;
+      f[field] = ev.target.value;
       if (ev.target.tagName === "TEXTAREA") autosize(ev.target);
-      // An end set or cleared changes the form ("still running", the "now" link).
-      if (field === "end" && ev.type === "change") this._render();
+      // Duration and end stay in step: a duration sets the end, an end (or a
+      // moved start) updates the duration / end without re-rendering the field being typed in.
+      const set = (name, value) => {
+        f[name] = value;
+        const input = this.shadowRoot.querySelector(`form[data-form="entry"] [data-field="${name}"]`);
+        if (input && input !== ev.target) input.value = value;
+      };
+      if (field === "dur") {
+        const min = parseDuration(f.dur);
+        if (min != null && f.at) set("end", addMinutes(f.at, min));
+      } else if (field === "end") set("dur", durationText(minutesBetween(f.at, f.end)));
+      else if (field === "at" && f.end) {
+        const min = parseDuration(f.dur);
+        if (min != null) set("end", addMinutes(f.at, min));
+      }
+      // "Still running" and the "set to now" link follow the end, without re-rendering the form.
+      this.shadowRoot.querySelector('form[data-form="entry"]')?.classList.toggle("has-end", !!f.end);
     }
   }
 
@@ -249,6 +393,8 @@ class JuniorJournal extends HTMLElement {
         return { title: `Bottle${e.amount_ml != null ? ` · ${e.amount_ml} mL` : ""}`, sub: span() };
       case "diaper":
         return { title: `Diaper · ${[e.wet && "wet", e.pooped && "poopy"].filter(Boolean).join(" + ") || "dry"}`, sub: t(e.at) };
+      case "photo":
+        return { title: null, sub: t(e.at) };
       default:
         return { title: null, sub: t(e.at) };
     }
@@ -257,8 +403,8 @@ class JuniorJournal extends HTMLElement {
   _dayHead(date) {
     const lang = this._lang;
     const d = parseDate(date);
-    const today = haToday(this._tz);
-    const diff = Math.round((parseDate(today) - d) / 86400000);
+    const todayDate = haToday(this._tz);
+    const diff = Math.round((parseDate(todayDate) - d) / 86400000);
     let rel = "";
     if (diff === 0 || diff === 1) {
       try {
@@ -269,7 +415,7 @@ class JuniorJournal extends HTMLElement {
       rel = rel.charAt(0).toLocaleUpperCase(lang) + rel.slice(1);
     }
     const weekday = d.toLocaleDateString(lang, { weekday: "long" });
-    const month = d.toLocaleDateString(lang, { month: "short", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
+    const month = d.toLocaleDateString(lang, { month: "short", ...(d.getFullYear() !== parseDate(todayDate).getFullYear() ? { year: "numeric" } : {}) });
     const inner = `<span class="badge"><b>${d.getDate()}</b><small>${esc(month)}</small></span>
       <span class="dname"><b>${esc(rel || weekday)}</b>${rel ? `<small>${esc(weekday)}</small>` : ""}</span>`;
     return this._o.link
@@ -283,14 +429,17 @@ class JuniorJournal extends HTMLElement {
     const toggle = (field, label) =>
       `<button type="button" class="toggle${f[field] ? " on" : ""}" data-act="toggle" data-field="${field}" aria-pressed="${!!f[field]}" ${dis}>${label}</button>`;
     const when = (field, label, optional) => `<div class="when"><span>${label}${
-        optional && !f[field] ? ` <button type="button" class="link now" data-act="now" data-field="${field}">set to now</button>` : ""
+        optional ? ` <button type="button" class="link now" data-act="now" data-field="${field}">set to now</button>` : ""
       }</span>
         <input type="datetime-local" data-field="${field}" value="${esc(f[field])}" ${dis} ${optional ? "" : "required"} aria-label="${label}"></div>`;
     let fields = "";
-    if (f.kind === "comment") {
-      fields = `<textarea data-field="text" rows="2" data-focus placeholder="Write a note…" ${dis}>${esc(f.text)}</textarea>${when("at", "When")}`;
+    if (f.kind === "comment" || f.kind === "photo") {
+      fields = `<textarea data-field="text" rows="2" data-focus placeholder="${f.kind === "photo" ? "Caption" : "Write a note…"}" ${dis}>${esc(f.text)}</textarea>${when("at", "When")}`;
     } else {
-      fields = `<div class="fields">${when("at", k.session ? "Start" : "When")}${k.session ? when("end", "End", true) : ""}
+      const dur = k.session
+        ? `<div class="when dur"><span>Duration</span><input type="text" inputmode="text" data-field="dur" value="${esc(f.dur)}" placeholder="1h 20m" ${dis} aria-label="Duration"></div>`
+        : "";
+      fields = `<div class="fields">${when("at", k.session ? "Start" : "When")}${k.session ? when("end", "End", true) + dur : ""}
         ${f.kind === "bottle" ? `<label class="amount"><span>Amount</span><input type="number" min="0" max="2000" step="5" inputmode="numeric" data-field="amount" value="${esc(f.amount)}" data-focus ${dis}><em>mL</em></label>` : ""}
         ${f.kind === "feeding" ? `<div class="toggles">${toggle("left", "Left")}${toggle("right", "Right")}</div>` : ""}
         ${f.kind === "diaper" ? `<div class="toggles">${toggle("wet", "Wet")}${toggle("pooped", "Poopy")}</div>` : ""}
@@ -298,8 +447,8 @@ class JuniorJournal extends HTMLElement {
       <textarea data-field="text" rows="1" placeholder="Note (optional)" ${dis}>${esc(f.text)}</textarea>`;
     }
     const title = f.mode === "add" ? `New ${k.label.toLowerCase()}` : `Edit ${k.label.toLowerCase()}`;
-    return `<form class="entry-form" data-form="entry" style="--c:${k.color}">
-      <div class="ftitle"><i></i>${esc(title)}${k.session && !f.end ? `<small>no end: still running</small>` : ""}</div>
+    return `<form class="entry-form${f.end ? " has-end" : ""}" data-form="entry" style="--c:${k.color}">
+      <div class="ftitle"><i></i>${esc(title)}${k.session ? `<small class="running">no end: still running</small>` : ""}</div>
       ${fields}
       <div class="row"><span class="grow"></span>
         <button type="button" class="btn" data-act="cancel" ${dis}>Cancel</button>
@@ -324,6 +473,12 @@ class JuniorJournal extends HTMLElement {
         : `<button class="tool" data-act="edit" data-id="${id}">Edit</button>
            <button class="tool del" data-act="ask" data-id="${id}">Delete</button>`;
     const { title, sub } = this._summary(e);
+    const photo =
+      e.kind === "photo"
+        ? `<button class="photo" data-act="photo" data-id="${id}" title="Open the photo"${
+            e.photo?.width ? ` style="aspect-ratio:${e.photo.width}/${e.photo.height}"` : ""
+          }><img data-photo="${id}" alt="${esc(e.text || "Photo")}" loading="lazy"></button>`
+        : "";
     const when =
       this._o.link && !this._o.day
         ? `<button class="time" data-act="day" data-day="${esc(e.date)}" title="Open this day">${esc(sub)}</button>`
@@ -333,6 +488,7 @@ class JuniorJournal extends HTMLElement {
         <span class="tools">${tools}</span>
         <button class="more" data-act="menu" data-id="${id}" aria-label="Edit or delete" title="Edit or delete">⋯</button>
       </div>
+      ${photo}
       ${e.text ? `<div class="text${title ? " aside" : ""}">${esc(e.text)}</div>` : ""}
       ${this._rowError?.id === e.id ? `<div class="err">${esc(this._rowError.text)}</div>` : ""}
     </li>`;
@@ -342,10 +498,10 @@ class JuniorJournal extends HTMLElement {
     if (!this._o.add) return "";
     if (this._form?.mode === "add" && !this._form.quick) return `<div class="adding">${this._entryForm(this._form)}</div>`;
     const tz = this._tz;
-    const today = haToday(tz);
+    const todayDate = haToday(tz);
     const day = this._o.day;
     const placeholder =
-      !day || day === today
+      !day || day === todayDate
         ? "How was today? Write a note…"
         : `A note for ${parseDate(day).toLocaleDateString(this._lang, { weekday: "long", day: "numeric", month: "long" })}…`;
     const saving = this._form?.quick && this._form.saving;
@@ -354,10 +510,14 @@ class JuniorJournal extends HTMLElement {
       <div class="row">
         <span class="addlabel">Add</span>
         ${ADD_KINDS.map((k) => `<button type="button" class="chip" data-act="new" data-kind="${k}" style="--c:${KINDS[k].color}"><i></i>${KINDS[k].label}</button>`).join("")}
+        <button type="button" class="chip" data-act="pick" style="--c:${KINDS.photo.color}" title="Add photos (or drop them here)"><i></i>Photo</button>
+        <input type="file" id="files" accept="image/*,.heic,.heif" multiple hidden>
         <span class="grow"></span>
         <button type="submit" class="btn primary send" ${saving ? "disabled" : ""}>${saving ? `<span class="spinner"></span>` : "Add note"}</button>
       </div>
+      ${this._uploading ? `<div class="uploading"><span class="spinner"></span> Adding ${this._uploading} photo${this._uploading === 1 ? "" : "s"}…</div>` : ""}
       ${this._noteError ? `<div class="err">${esc(this._noteError)}</div>` : ""}
+      <div class="drophint">Drop photos to add them${this._o.day ? "" : " (dated by the photo)"}</div>
     </form>`;
   }
 
@@ -370,19 +530,31 @@ class JuniorJournal extends HTMLElement {
       : null;
 
     const o = this._o;
+    let entries = this._entries;
+    let fold = "";
+    if (o.fold) {
+      const hidden = entries.filter((e) => !o.fold.includes(e.kind)).length;
+      if (!SHOW_ALL) entries = entries.filter((e) => o.fold.includes(e.kind));
+      if (hidden)
+        fold = `<button class="fold" data-act="fold" aria-expanded="${SHOW_ALL}">${
+          SHOW_ALL ? `Only notes and photos` : `Show all entries <span class="count">${hidden} more: feeds, sleeps, diapers</span>`
+        }<span class="chev">${SHOW_ALL ? "▴" : "▾"}</span></button>`;
+    }
     let list = "";
-    if (!this._entries.length) list = o.empty ? `<div class="empty">${esc(o.empty)}</div>` : "";
+    if (!entries.length) list = o.empty ? `<div class="empty">${esc(this._entries.length ? o.emptyFolded ?? o.empty : o.empty)}</div>` : "";
     else if (o.groups) {
       const groups = [];
-      for (const e of this._entries) {
+      for (const e of entries) {
         const g = groups[groups.length - 1];
         if (g && g.date === e.date) g.items.push(e);
         else groups.push({ date: e.date, items: [e] });
       }
       list = groups.map((g) => `<section>${this._dayHead(g.date)}<ul>${g.items.map((e) => this._entry(e)).join("")}</ul></section>`).join("");
-    } else list = `<ul>${this._entries.map((e) => this._entry(e)).join("")}</ul>`;
+    } else list = `<ul>${entries.map((e) => this._entry(e)).join("")}</ul>`;
 
-    this.shadowRoot.innerHTML = `<style>${BASE_STYLE}${STYLE}</style>${this._addBox()}${list}`;
+    this.shadowRoot.innerHTML = `<style>${BASE_STYLE}${STYLE}</style>${this._addBox()}${list}${fold}
+      <div id="lightbox" class="lightbox" data-act="close" hidden><img alt="Photo"><button class="close" data-act="close" aria-label="Close">×</button></div>`;
+    this._showPhotos();
     this.shadowRoot.querySelectorAll("textarea").forEach(autosize);
     if (keep) {
       const el = this.shadowRoot.querySelector(`form[data-form="${keep.form}"] [data-field="${keep.field}"]`);
@@ -479,6 +651,7 @@ const STYLE = `
   .when, .amount { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--secondary-text-color); position:relative; }
   .when input, .amount input { font-size:14px; padding:5px 7px; }
   .when .now { font-size:12px; margin-left:4px; }
+  .has-end .running, .has-end .now { display:none; }
   .amount { flex-direction:column; }
   .amount input { width:90px; }
   .amount em { position:absolute; right:8px; bottom:7px; font-style:normal; font-size:12px; }
@@ -486,6 +659,29 @@ const STYLE = `
   .toggle { border:1px solid var(--divider-color); background:var(--card-background-color); color:var(--primary-text-color);
     font:inherit; font-size:13px; border-radius:16px; padding:5px 14px; cursor:pointer; }
   .toggle.on { background:var(--c); border-color:var(--c); color:#fff; font-weight:500; }
+  .kind-comment { background:color-mix(in srgb, var(--note) 13%, var(--card-background-color, white)); border-radius:12px;
+    padding:9px 12px 10px; margin:4px 0 6px 6px; border:1px solid color-mix(in srgb, var(--note) 30%, transparent); }
+  .kind-comment::before { left:-23px; top:16px; width:12px; height:12px; }
+  .kind-comment .text { font-size:16px; }
+  .kind-photo::before { top:14px; }
+  .photo { display:block; border:0; padding:0; margin:6px 0 4px; background:var(--secondary-background-color); border-radius:12px; overflow:hidden;
+    cursor:zoom-in; width:min(100%, 360px); max-height:360px; }
+  .photo img { display:block; width:100%; height:100%; object-fit:cover; }
+  .photo img.broken { visibility:hidden; }
+  .lightbox { position:fixed; inset:0; z-index:10; background:rgba(0,0,0,.85); display:flex; align-items:center; justify-content:center; cursor:zoom-out; }
+  .lightbox[hidden] { display:none; }
+  .lightbox img { max-width:96vw; max-height:92vh; object-fit:contain; border-radius:6px; }
+  .lightbox .close { position:absolute; top:12px; right:16px; border:0; background:none; color:#fff; font-size:34px; cursor:pointer; }
+  .fold { display:flex; align-items:center; gap:8px; width:100%; border:1px dashed var(--divider-color); background:none; border-radius:12px;
+    padding:8px 12px; margin-top:6px; color:var(--primary-color); font:inherit; font-size:14px; cursor:pointer; }
+  .fold .count { color:var(--secondary-text-color); font-size:13px; }
+  .fold .chev { margin-left:auto; }
+  .fold:hover { background:var(--secondary-background-color); }
+  .uploading { font-size:13px; color:var(--secondary-text-color); display:flex; align-items:center; gap:8px; }
+  .drophint { display:none; }
+  :host([dropping]) .note { border-style:dashed; border-width:2px; border-color:var(--primary-color); }
+  :host([dropping]) .drophint { display:block; text-align:center; font-size:14px; color:var(--primary-color); padding:6px 0; }
+  .dur input { width:96px; }
   @media (max-width: 480px) { .addlabel { display:none; } .fields { flex-direction:column; align-items:stretch; } .when input { width:100%; } }
 `;
 

@@ -11,7 +11,7 @@ from bisect import bisect_right
 from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 
-from .const import KIND_BOTTLE, KIND_COMMENT, KIND_DIAPER, KIND_FEEDING, KIND_SLEEP
+from .const import KIND_BOTTLE, KIND_COMMENT, KIND_DIAPER, KIND_FEEDING, KIND_PHOTO, KIND_SLEEP
 from .record import Record
 from .totals import BASELINE_DAYS, baseline_days, milk_between, pct, sleep_between
 
@@ -164,7 +164,7 @@ def compute_stats(
                     day["diapers"] += 1
                     day["wet"] += int(r.wet)
                     day["poopy"] += int(r.pooped)
-                elif r.kind == KIND_COMMENT:
+                elif r.kind in (KIND_COMMENT, KIND_PHOTO):
                     event["comment"] = r.comment
                 events.append(event)
 

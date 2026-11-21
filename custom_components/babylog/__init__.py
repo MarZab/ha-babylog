@@ -32,7 +32,7 @@ from .services import async_register_services
 from . import websocket_api
 from .db import DatabaseError
 from .store import BabyLogStore
-from .views import BabyLogBackupView
+from .views import BabyLogBackupView, BabyLogPhotoUploadView, BabyLogPhotoView
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
 
@@ -58,6 +58,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_register_services(hass)
     websocket_api.async_register(hass)
     hass.http.register_view(BabyLogBackupView())
+    hass.http.register_view(BabyLogPhotoUploadView())
+    hass.http.register_view(BabyLogPhotoView())
     digest = await hass.async_add_executor_job(_frontend_digest)
     hass.data[f"{DOMAIN}_frontend"] = f"{STATIC_URL}/{digest}"
     await hass.http.async_register_static_paths(

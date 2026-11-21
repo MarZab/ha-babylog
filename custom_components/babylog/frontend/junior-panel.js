@@ -11,7 +11,7 @@
 // when the app synced. Data comes from babylog's websocket commands
 // (websocket_api.py). Plain web components, no build step.
 
-import { BASE_STYLE, esc, isoDate } from "./common.js";
+import { BASE_STYLE, esc, setTimeZone, today } from "./common.js";
 
 export const TABS = [
   { id: "day", label: "Day" },
@@ -36,6 +36,7 @@ class JuniorPanel extends HTMLElement {
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
+    setTimeZone(hass.config?.time_zone);
     const menu = this.shadowRoot.querySelector("ha-menu-button");
     if (menu) menu.hass = hass;
     for (const el of Object.values(this._tabEls)) if (el.ctx) el.ctx = this._ctx();
@@ -126,7 +127,7 @@ class JuniorPanel extends HTMLElement {
       babyId,
       baby,
       babies: this._babies ?? [],
-      date: date ?? isoDate(new Date()),
+      date: date ?? today(),
       ws: (type, data = {}) => this.ws(type, { baby_id: babyId, ...data }),
       /** Open a tab of this baby, e.g. open("day", "2026-11-03"). */
       open: (tab, day = null) => this.navigate(this._path(babyId, tab, day)),

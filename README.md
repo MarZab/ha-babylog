@@ -120,25 +120,52 @@ work. It updates by itself when the app syncs.
 - **Day**: Milk (feeds, mL), Sleep (total, night and naps) and Diapers (wet,
   poopy) for the day, milk and sleep with their % of a usual day (the last 14
   days); on today also the next feed and sleep. Next to them the day's
-  timeline from midnight, one row for sleep and one for feeds, with what was
-  logged and, on today, the predictions until 16 hours from now (the next
-  window pale, later predictions as their likely times). Below it the day's
-  log, as on the Journal tab.
+  timeline from midnight: a row of notes (with their text) and photos, one row
+  for sleep and one for feeds, with what was logged and, on today, the
+  predictions until 16 hours from now (the next window pale, later predictions
+  as their likely times). Below it the day's log, as on the Journal tab, showing
+  notes and photos; "Show all entries" unfolds the feeds, sleeps and diapers.
 - **Rhythm**: every day, newest first: a 24-hour strip of sleep, feeds and
   diapers with the day's totals; scroll down for older days, click a day to
   open it.
-- **Journal**: every entry (notes, sleeps, breast feeds, bottles, diapers),
-  newest first by day, with filters. On top an add box: write a note, or add a
-  sleep, breast feed, bottle or diaper with its times and details. Every entry
-  can be edited (times, amount, sides, wet / poopy, note) or deleted.
+- **Journal**: every entry (notes, photos, sleeps, breast feeds, bottles,
+  diapers), newest first by day, with filters. On top an add box: write a
+  note, add photos (or drop them on the list), or add a sleep, breast feed,
+  bottle or diaper with its times and details (a duration fills in the end and
+  the other way round). Every entry can be edited (times, duration, amount,
+  sides, wet / poopy, note or caption) or deleted.
 - **Statistics**: one chart per day, week or month (per day on average, or
   totals) for milk, feeds, sleep, wet, poopy and diapers; partial periods are
   marked.
 
 What you add, edit or delete in the panel reaches the app on its next sync
 (as a new version; nothing is lost; a delete is a soft delete). A sleep or
-feed without an end is running. Times you type are Home Assistant's local
-time.
+feed without an end is running. Times are stored in UTC; everything shown,
+typed and counted per day (totals, statistics, predictions) is in Home
+Assistant's time zone, whatever the browser's is.
+
+### Photos
+
+A photo is an entry of its own (with an optional caption), dated by the
+photo's EXIF time, else the time given, else now. The files are kept next to
+the database by date, `/config/babylog/<YYYY>/<MM>/<DD>/<id>.<ext>`, with a
+480 px JPEG thumbnail `<id>.thumb.jpg`, so Home Assistant backups include
+them. JPEG, PNG, WebP, GIF and HEIC (no thumbnail) up to 10 MB. Deleting a
+photo entry keeps its file.
+
+- Upload: `POST /api/babylog/photo` (Home Assistant token): the image as the
+  body (`Content-Type: image/…`) or as multipart `file`; optional `baby_id`,
+  `caption`, `at`, `default_at` (used when the photo has no EXIF time), `id`
+  (an upper-case UUID; sending it again returns the stored photo). Returns the
+  entry.
+- Download: `GET /api/babylog/photo/<id>` (`?size=thumb` for the thumbnail).
+- From the phone over the pairing link: `{"action": "photo_upload",
+  "content_type", "data" (base64), "id"?, "baby_id"?, "caption"?, "at"?}` and
+  `{"action": "photo", "id", "size"?: "thumb"}` (returns the image).
+
+Photo entries are left out of the app's sync (`list`) and of backup files
+unless asked for (`include_photos`; the whole-log export), so an app version
+that doesn't know photos keeps working.
 
 ## Predictions
 
@@ -168,7 +195,8 @@ replays the predictor over a backup file.
 ## Data and backups
 
 Everything (babies, records, every older version of a record) is in one SQLite
-database, `/config/babylog/babylog.db`. The folder is part of every Home
+database, `/config/babylog/babylog.db`, with photos in dated folders next to
+it. The folder is part of every Home
 Assistant backup (Settings → System → Backups); restoring a backup brings the
 log back as it was. While a backup runs, babylog holds new writes (a sync
 from the phone waits) so the backup copies a complete file; you can also open
@@ -249,8 +277,10 @@ Record:
   Both count as synced. `babies: [{"id", "name"}]` registers or renames babies.
 - `delete` → `{"deleted", "already_deleted", "missing", "stale"}`; never fails
   per id.
-- `list` (`since`, `summary`, `baby_id`, `include_history`) → current versions
-  including soft-deleted ones; `count` is live records only.
+- `list` (`since`, `summary`, `baby_id`, `include_history`, `include_photos`) →
+  current versions including soft-deleted ones; `count` is live records only.
+  Photo entries (`kind: photo`) only with `include_photos`.
+- `photo_upload` / `photo`: see Photos above.
 - Backup files: `GET/POST /api/babylog/backup` (token auth, POST needs admin).
   Dates have no fractional seconds; `syncedAt == modifiedAt` so importing on
   the phone doesn't re-upload.

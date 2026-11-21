@@ -13,8 +13,13 @@ KIND_SLEEP = "sleep"
 KIND_BOTTLE = "bottle"
 KIND_DIAPER = "diaper"
 KIND_COMMENT = "comment"
+KIND_PHOTO = "photo"
 
+# The kinds the iOS app knows (sync and backup files).
 KINDS = [KIND_FEEDING, KIND_SLEEP, KIND_BOTTLE, KIND_DIAPER, KIND_COMMENT]
+# Every kind: photos (an image file next to the database, see photos.py) only
+# reach a client that asks for them (`include_photos`).
+ALL_KINDS = [*KINDS, KIND_PHOTO]
 SESSION_KINDS = [KIND_FEEDING, KIND_SLEEP, KIND_BOTTLE]
 
 DEFAULT_BABY_NAME = "Baby"

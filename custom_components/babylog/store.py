@@ -28,6 +28,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any
+import uuid
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.util import dt as dt_util
@@ -39,10 +40,12 @@ from .const import (
     KIND_BOTTLE,
     KIND_COMMENT,
     KIND_DIAPER,
+    KIND_PHOTO,
     KIND_FEEDING,
     KIND_SLEEP,
     SESSION_KINDS,
 )
+from . import photos
 from .db import FIELDS, Database, Transaction, to_us
 from .predict import HISTORY_DAYS, Prediction, predict
 from .record import Record, as_utc
@@ -67,6 +70,13 @@ def _kinds(kinds: Iterable[str]) -> tuple[str, list[str]]:
 
 def _row(record: Record) -> dict[str, Any]:
     return {name: getattr(record, name) for name in FIELDS}
+
+
+def _write_file(path: Path, data: bytes) -> None:
+    """Write a whole file or nothing (a temporary file, then renamed)."""
+    part = path.with_name(path.name + ".part")
+    part.write_bytes(data)
+    part.replace(path)
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -343,6 +353,72 @@ class BabyLogStore:
 
         return await self._async_write(run)
 
+    async def async_add_photo(
+        self,
+        baby_id: str,
+        data: bytes,
+        content_type: str | None,
+        at: datetime | None = None,
+        caption: str | None = None,
+        record_id: str | None = None,
+        modified_at: datetime | None = None,
+        default_at: datetime | None = None,
+    ) -> tuple[Record, dict[str, Any]]:
+        """A photo entry with its file (photos.py). `at` defaults to the photo's
+        EXIF time, else `default_at`, else now. Sending the same `record_id` again (a retry)
+        returns the stored photo. Raises photos.PhotoError for a bad file."""
+        info = await self._run(photos.inspect, data, content_type)
+        tz = dt_util.get_default_time_zone()
+        now = dt_util.utcnow()
+        if at is None:
+            at = info.taken.replace(tzinfo=tz) if info.taken else (default_at or now)
+        at = as_utc(at)
+        record_id = record_id or str(uuid.uuid4()).upper()
+        local = at.astimezone(tz)
+        folder = Path(f"{local:%Y}") / f"{local:%m}" / f"{local:%d}"
+        record = Record(
+            id=record_id,
+            baby_id=baby_id,
+            kind=KIND_PHOTO,
+            started_at=at,
+            modified_at=as_utc(modified_at) if modified_at else now,
+            comment=(caption or "").strip() or None,
+        )
+
+        def run(tx: Transaction, babies: dict[str, str]) -> tuple[bool, tuple[Record, dict[str, Any]]]:
+            if (raw := tx.record(record_id)) is not None:
+                existing = tx.photo(record_id)
+                if raw["kind"] != KIND_PHOTO or existing is None:
+                    raise photos.PhotoError(f"{record_id} is already an entry that isn't a photo")
+                return False, (Record.from_dict(raw), existing)
+            base = self.db.path.parent
+            (base / folder).mkdir(parents=True, exist_ok=True)
+            photo = {
+                "record_id": record_id,
+                "file": (folder / f"{record_id}.{info.ext}").as_posix(),
+                "thumb": (folder / f"{record_id}.thumb.jpg").as_posix() if info.thumb else None,
+                "content_type": info.content_type,
+                "size": len(data),
+                "width": info.width,
+                "height": info.height,
+            }
+            _write_file(base / photo["file"], data)
+            if info.thumb:
+                _write_file(base / photo["thumb"], info.thumb)
+            self._write(tx, record, babies)
+            tx.put_photo(photo)
+            return True, (record, photo)
+
+        return await self._async_write(run)
+
+    def photo(self, record_id: str) -> tuple[Record, dict[str, Any], Path] | None:
+        """A live photo entry, its row and the folder its paths are relative to."""
+        raw = self.db.record(record_id)
+        if raw is None or raw["kind"] != KIND_PHOTO or raw["deleted_at"] is not None:
+            return None
+        row = self.db.photo(record_id)
+        return (Record.from_dict(raw), row, self.db.path.parent) if row else None
+
     async def async_edit(self, record_id: str, **changes: Any) -> Record:
         """A new version of a record with `changes` (e.g. comment, started_at),
         stamped now; the old one goes to history. Raises KeyError for an unknown
@@ -471,6 +547,7 @@ class BabyLogStore:
         summary: bool = False,
         baby_id: str | None = None,
         include_history: bool = False,
+        include_photos: bool = False,
     ) -> dict[str, Any]:
         """Current versions (soft-deleted ones included, with `deleted_at`)
         modified after `since`, or all when None. `summary` returns only id,
@@ -479,6 +556,10 @@ class BabyLogStore:
 
         def run() -> dict[str, Any]:
             clauses, params = [], []
+            if not include_photos:
+                # Photo entries only for clients that know them (the app before photos would choke).
+                clauses.append("kind != ?")
+                params.append(KIND_PHOTO)
             if baby_id is not None:
                 clauses.append("baby_id = ?")
                 params.append(baby_id)

@@ -22,7 +22,7 @@ import voluptuous as vol
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from .const import KINDS
+from .const import ALL_KINDS
 from .record import Record, as_utc
 
 BACKUP_VERSION = 1
@@ -41,7 +41,7 @@ BACKUP_ENTRY_SCHEMA = vol.Schema(
         vol.Optional("id"): _optional(cv.string),
         vol.Required("startedAt"): cv.datetime,
         vol.Optional("endedAt"): _optional(cv.datetime),
-        vol.Required("kindRaw"): vol.In(KINDS),
+        vol.Required("kindRaw"): vol.In(ALL_KINDS),
         vol.Optional("wet", default=False): cv.boolean,
         vol.Optional("pooped", default=False): cv.boolean,
         vol.Optional("leftBoob", default=False): cv.boolean,

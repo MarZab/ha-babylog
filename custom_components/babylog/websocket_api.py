@@ -37,7 +37,8 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from .const import KIND_COMMENT, KINDS, SESSION_KINDS
+from .const import ALL_KINDS, KIND_COMMENT, KIND_PHOTO, SESSION_KINDS
+from .photos import photo_out
 from .predict import FORECAST_HOURS, forecast, predict
 from .record import Record, as_utc
 from .services import get_store, resolve_baby
@@ -189,7 +190,8 @@ async def ws_day(hass: HomeAssistant, connection: websocket_api.ActiveConnection
             ],
             # Every entry started that day, newest first (the Day tab's log).
             "entries": [
-                _entry_out(r, tz) for r in store.entries(baby_id, before=_day_start(day + timedelta(days=1), tz), since=start)
+                _entry_out(r, tz, store)
+                for r in store.entries(baby_id, before=_day_start(day + timedelta(days=1), tz), since=start)
             ],
             "now": now.isoformat(),
             "prediction": None,
@@ -482,8 +484,12 @@ ENTRY_FIELDS = {
 }
 
 
-def _entry_out(r: Record, tz: tzinfo) -> dict[str, Any]:
+def _entry_out(r: Record, tz: tzinfo, store: BabyLogStore | None = None) -> dict[str, Any]:
+    """An entry for the panel; a photo also gets its image details (call in
+    the executor when `store` is given)."""
+    photo = photo_out(store.db.photo(r.id)) if store is not None and r.kind == KIND_PHOTO else None
     return {
+        "photo": photo,
         **_journal_entry(r, tz),
         "kind": r.kind,
         "end": r.ended_at.isoformat() if r.ended_at else None,
@@ -526,7 +532,7 @@ def _check(r: Record) -> str | None:
     {
         vol.Required("type"): "babylog/entries",
         vol.Optional("baby_id"): cv.string,
-        vol.Optional("kinds"): vol.All(cv.ensure_list, [vol.In(KINDS)]),
+        vol.Optional("kinds"): vol.All(cv.ensure_list, [vol.In(ALL_KINDS)]),
         vol.Optional("before"): _cursor,
         vol.Optional("limit", default=50): vol.All(vol.Coerce(int), vol.Range(min=1, max=200)),
     }
@@ -546,7 +552,7 @@ async def ws_entries(hass: HomeAssistant, connection: websocket_api.ActiveConnec
         rows = rows[:limit]
         last = rows[-1] if rows else None
         return {
-            "entries": [_entry_out(r, tz) for r in rows],
+            "entries": [_entry_out(r, tz, store) for r in rows],
             "next": f"{last.started_at.isoformat()}|{last.id}" if more and last else None,
         }
 
@@ -557,7 +563,7 @@ async def ws_entries(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     {
         vol.Required("type"): "babylog/entry/add",
         vol.Optional("baby_id"): cv.string,
-        vol.Required("kind"): vol.In(KINDS),
+        vol.Required("kind"): vol.In([k for k in ALL_KINDS if k != KIND_PHOTO]),  # photos: POST /api/babylog/photo
         vol.Optional("at"): cv.datetime,
         **ENTRY_FIELDS,
     }
@@ -610,7 +616,7 @@ async def ws_entry_update(hass: HomeAssistant, connection: websocket_api.ActiveC
     except KeyError:
         connection.send_error(msg["id"], "not_found", f"No entry {msg['entry_id']}")
         return
-    connection.send_result(msg["id"], _entry_out(updated, _tz()))
+    connection.send_result(msg["id"], await hass.async_add_executor_job(_entry_out, updated, _tz(), store))
 
 
 @websocket_api.websocket_command(

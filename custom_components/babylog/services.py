@@ -27,7 +27,8 @@ from homeassistant.util import dt as dt_util
 from .app_backup import export_backup, parse_backup
 from .const import (
     DOMAIN,
-    KINDS,
+    ALL_KINDS,
+    KIND_PHOTO,
     SERVICE_DELETE,
     SERVICE_EXPORT,
     SERVICE_IMPORT,
@@ -52,7 +53,7 @@ RECORD_SCHEMA = vol.Schema(
     {
         vol.Required("id"): _ID,
         vol.Required("baby_id"): _ID,
-        vol.Required("kind"): vol.In(KINDS),
+        vol.Required("kind"): vol.In(ALL_KINDS),
         vol.Required("started_at"): cv.datetime,
         vol.Optional("ended_at"): vol.Any(None, cv.datetime),
         vol.Optional("wet", default=False): cv.boolean,
@@ -88,6 +89,7 @@ LIST_SCHEMA = vol.Schema(
         vol.Optional("summary", default=False): cv.boolean,
         vol.Optional("baby_id"): _ID,
         vol.Optional("include_history", default=False): cv.boolean,
+        vol.Optional("include_photos", default=False): cv.boolean,
     }
 )
 EXPORT_SCHEMA = vol.Schema(
@@ -152,7 +154,8 @@ async def async_export(
     include_deleted = include_deleted or all_versions
 
     def read() -> tuple[list[Any], dict[str, list[Any]] | None]:
-        records = store.for_baby(baby_id, include_deleted)
+        # Photo entries (no image data in a backup file) only in the whole log.
+        records = [r for r in store.for_baby(baby_id, include_deleted) if all_versions or r.kind != KIND_PHOTO]
         return records, store.history(r.id for r in records) if all_versions else None
 
     records, history = await hass.async_add_executor_job(read)
@@ -202,6 +205,7 @@ def async_register_services(hass: HomeAssistant) -> None:
             call.data["summary"],
             call.data.get("baby_id"),
             call.data["include_history"],
+            call.data["include_photos"],
         )
 
     async def export(call: ServiceCall) -> ServiceResponse:

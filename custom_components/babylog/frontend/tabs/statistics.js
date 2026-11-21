@@ -10,7 +10,7 @@
 // faded and hatched. Older / Newer pages through the history; tap or hover a
 // bar for its dates and values. The choices stay while the panel is open.
 
-import { BASE_STYLE, C, JuniorTab, addDays, esc, hm, isoDate, niceMax, parseDate } from "../common.js";
+import { addDays, BASE_STYLE, C, esc, hm, isoDate, JuniorTab, niceMax, parseDate, today } from "../common.js";
 
 const METRICS = [
   { id: "milk", label: "Milk", unit: "ml", color: C.bottle, parts: [["milk_ml", "Milk", C.bottle]] },
@@ -32,7 +32,7 @@ const PERIODS = [
 const STATE = { period: "day", metrics: ["milk"], mode: "avg" };
 
 /** Partial for display: before the log starts, or still running (today). */
-const isPartial = (b) => b.partial || b.end > isoDate(new Date());
+const isPartial = (b) => b.partial || b.end > today();
 const round1 = (v) => Math.round(v * 10) / 10;
 const num = (v, lang) => Number(v).toLocaleString(lang, { maximumFractionDigits: 1 });
 
@@ -231,7 +231,7 @@ class StatisticsTab extends JuniorTab {
 
   _partialNote(b) {
     if (!isPartial(b)) return "";
-    if (b.end > isoDate(new Date())) return "In progress: counted up to now";
+    if (b.end > today()) return "In progress: counted up to now";
     return `Partial: the log starts ${parseDate(this._data.first_day).toLocaleDateString(this._lang, { day: "numeric", month: "short" })}`;
   }
 

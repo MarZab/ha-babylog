@@ -6,7 +6,7 @@
 // The strips use percentage coordinates (not a scaled viewBox) so they keep a
 // fixed height on any width and markers stay round.
 
-import { BASE_STYLE, C, FEED_LABEL, JuniorTab, clock, esc, hm, isoDate, legend, pad, parseDate } from "../common.js";
+import { BASE_STYLE, C, FEED_LABEL, JuniorTab, addDays, clock, esc, hm, isoDate, legend, nowMinutes, pad, parseDate, today } from "../common.js";
 
 const PAGE = 14;
 const pct = (min) => `${((Math.min(Math.max(min, 0), 1440) / 1440) * 100).toFixed(3)}%`;
@@ -19,10 +19,8 @@ const toMin = (t) => {
   const [a, b] = t.split(":").map(Number);
   return a * 60 + b;
 };
-const nowMin = () => {
-  const d = new Date();
-  return d.getHours() * 60 + d.getMinutes();
-};
+// Now, in Home Assistant's time zone.
+const nowMin = nowMinutes;
 
 class RhythmTab extends JuniorTab {
   constructor() {
@@ -178,20 +176,19 @@ class RhythmTab extends JuniorTab {
   }
 
   _label(date) {
-    const today = isoDate(new Date());
-    const y = new Date();
-    y.setDate(y.getDate() - 1);
+    const now = today();
+    const yesterday = isoDate(addDays(parseDate(now), -1));
     const lang = this.ctx.lang;
     const day = parseDate(date);
     const main =
-      date === today ? "Today" : date === isoDate(y) ? "Yesterday" : day.toLocaleDateString(lang, { weekday: "short" });
+      date === now ? "Today" : date === yesterday ? "Yesterday" : day.toLocaleDateString(lang, { weekday: "short" });
     const opts = { day: "numeric", month: "short" };
-    if (day.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
+    if (day.getFullYear() !== parseDate(now).getFullYear()) opts.year = "numeric";
     return { main, sub: day.toLocaleDateString(lang, opts) };
   }
 
   _row(d) {
-    const today = d.date === isoDate(new Date());
+    const isToday = d.date === today();
     const { main, sub } = this._label(d.date);
     const ns = toMin(this._night.start), ne = toMin(this._night.end);
     let svg = `<rect x="0" y="0" width="${pct(ne)}" height="100%" class="nightbg"/>`;
@@ -216,7 +213,7 @@ class RhythmTab extends JuniorTab {
         svg += `<svg x="${pct(e.minute)}" y="0" width="1" height="1" overflow="visible"><path d="M-4.5,0 h9 l-4.5,7 z" fill="${C.note}"/><title>${esc(`${clock(e.minute)} ${e.comment ?? ""}`)}</title></svg>`;
       }
     }
-    if (today) {
+    if (isToday) {
       const x = pct(nowMin());
       svg += `<rect x="${x}" y="0" width="${width(nowMin(), 1440)}" height="100%" class="future"/>`;
       svg += `<line x1="${x}" x2="${x}" y1="-3" y2="100%" class="now"/>`;
@@ -224,7 +221,7 @@ class RhythmTab extends JuniorTab {
     const n = (v) => (v ? v : `<span class="zero">0</span>`);
     const notes = (d.events ?? []).filter((e) => e.kind === "comment" && e.comment).sort((a, b) => a.minute - b.minute);
     const notesText = notes.map((e) => `${clock(e.minute)} ${e.comment}`).join("\n");
-    return `<div class="row grid-row${today ? " today" : ""}" data-date="${d.date}" role="link" tabindex="0" title="Open ${esc(main)} ${esc(sub)}">
+    return `<div class="row grid-row${isToday ? " today" : ""}" data-date="${d.date}" role="link" tabindex="0" title="Open ${esc(main)} ${esc(sub)}">
       <div class="date"><b>${esc(main)}</b><span>${esc(sub)}</span></div>
       <svg class="strip" preserveAspectRatio="none">${svg}</svg>
       <div class="tot">
@@ -241,7 +238,7 @@ class RhythmTab extends JuniorTab {
   }
 
   _moveNow() {
-    const row = this.shadowRoot.querySelector(`.row[data-date="${isoDate(new Date())}"]`);
+    const row = this.shadowRoot.querySelector(`.row[data-date="${today()}"]`);
     if (!row) return;
     const x = pct(nowMin());
     row.querySelector(".now")?.setAttribute("x1", x);

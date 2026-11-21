@@ -135,10 +135,9 @@ export function rhythmChart(data, dayLabel) {
       svg += `<path d="M${cx - 4},${top + 1} h8 l-4,6 z" fill="${C.note}"><title>${esc(`${clock(e.minute)} ${e.comment ?? ""}`)}</title></path>`;
     }
   }
-  const nowDay = data.days.findIndex((d) => d.date === isoDate(new Date()));
+  const nowDay = data.days.findIndex((d) => d.date === today());
   if (nowDay >= 0) {
-    const now = new Date();
-    const nx = x(now.getHours() * 60 + now.getMinutes());
+    const nx = x(nowMinutes());
     const top = T + nowDay * (rowH + gap);
     svg += `<line x1="${nx}" x2="${nx}" y1="${top - 3}" y2="${top + rowH + 3}" class="now"/>`;
   }
@@ -159,8 +158,30 @@ export function tile(label, value, sub, color, pct = null) {
   return `<ha-card class="tile">${fill}<div class="tin"><div class="tlabel"><i style="background:${color}"></i>${esc(label)}${badge}</div><div class="tvalue">${esc(value)}</div><div class="tsub">${esc(sub)}</div></div></ha-card>`;
 }
 
-/** Local time of an ISO timestamp, e.g. "14:05". */
-export const timeOf = (iso, lang) => new Date(iso).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+// MARK: Home Assistant's time zone
+// Stored times are UTC; everything shown (times, "today", "now") is in Home
+// Assistant's time zone, whatever the browser's is. The shell sets it.
+
+export const HA = { tz: undefined };
+export const setTimeZone = (tz) => {
+  HA.tz = tz || undefined;
+};
+
+function haParts(date) {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: HA.tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(date).map((x) => [x.type, x.value]),
+  );
+  return { date: `${p.year}-${p.month}-${p.day}`, minutes: Number(p.hour) * 60 + Number(p.minute) };
+}
+
+/** Today's date ("YYYY-MM-DD") in Home Assistant's time zone. */
+export const today = () => haParts(new Date()).date;
+/** Minutes since midnight now, in Home Assistant's time zone. */
+export const nowMinutes = () => haParts(new Date()).minutes;
+/** Clock time of an ISO timestamp in Home Assistant's time zone, e.g. "14:05". */
+export const timeOf = (iso, lang) => new Date(iso).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit", timeZone: HA.tz });
 
 /** Base style for a tab's shadow root: cards, headings, chart text, tiles. */
 export const BASE_STYLE = `
