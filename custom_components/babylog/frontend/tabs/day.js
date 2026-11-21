@@ -228,7 +228,7 @@ class DayTab extends JuniorTab {
 }
 
 function legendHtml(today) {
-  const items = [["Sleep", C.sleep], ["Feed (breast: L / R / B)", C.bottle], ["Wet", C.wet], ["Poopy", C.poopy]];
+  const items = [["Sleep", C.sleep], ["Feed", C.bottle], ["Wet", C.wet], ["Poopy", C.poopy]];
   if (today) items.push(["Predicted", "color-mix(in srgb, var(--secondary-text-color) 35%, transparent)"]);
   return `<div class="legend">${items.map(([n, c]) => `<span><i style="background:${c}"></i>${esc(n)}</span>`).join("")}</div>`;
 }

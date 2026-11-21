@@ -56,6 +56,8 @@ __all__ = ["BabyLogStore", "BabyState", "Record", "as_utc"]
 _LOGGER = logging.getLogger(__name__)
 
 FEED_KINDS = (KIND_FEEDING, KIND_BOTTLE)
+# Per-baby panel settings and their defaults.
+BABY_SETTINGS: dict[str, Any] = {"breastfeeding": True}
 # What the prediction looks back on (predict.py drops anything older).
 PREDICT_DAYS = HISTORY_DAYS
 
@@ -105,6 +107,8 @@ class BabyLogStore:
         self._held = False
         # baby id -> display name (the babies table)
         self.babies: dict[str, str] = {}
+        # baby id -> panel settings (see BABY_SETTINGS)
+        self.settings: dict[str, dict[str, Any]] = {}
         self.last_sync: datetime | None = None
         self._states: dict[str, BabyState] = {}
         self._refresh_lock = asyncio.Lock()
@@ -117,6 +121,7 @@ class BabyLogStore:
     async def async_open(self) -> None:
         await self._run(self.db.open)
         self.babies = await self._run(self.db.babies)
+        self.settings = await self._run(self.db.baby_settings)
         if last_sync := await self._run(self.db.meta, "last_sync"):
             self.last_sync = as_utc(last_sync)
         await self.async_refresh()
@@ -125,6 +130,30 @@ class BabyLogStore:
         self.release_writes()
         async with self.write_lock:
             await self._run(self.db.close)
+
+    # MARK: baby settings
+
+    def baby_settings(self, baby_id: str) -> dict[str, Any]:
+        """A baby's panel settings, defaults filled in."""
+        return {**BABY_SETTINGS, **self.settings.get(baby_id, {})}
+
+    async def async_set_baby_settings(self, baby_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+        """Store panel settings (not log data: no sync stamp, no entity refresh)."""
+        if baby_id not in self.babies:
+            raise KeyError(baby_id)
+        unknown = set(changes) - set(BABY_SETTINGS)
+        if unknown:
+            raise ValueError(f"unknown settings: {', '.join(sorted(unknown))}")
+
+        def run() -> None:
+            with self.db.transaction() as tx:
+                for key, value in changes.items():
+                    tx.set_baby_setting(baby_id, key, value)
+
+        async with self.write_lock:
+            await self._run(run)
+        self.settings[baby_id] = {**self.settings.get(baby_id, {}), **changes}
+        return self.baby_settings(baby_id)
 
     # MARK: backups
 

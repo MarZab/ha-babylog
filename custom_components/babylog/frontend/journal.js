@@ -509,7 +509,8 @@ class JuniorJournal extends HTMLElement {
       <textarea data-field="text" data-form="note" rows="1" placeholder="${esc(placeholder)}" ${saving ? "disabled" : ""} aria-label="New note">${esc(this._note)}</textarea>
       <div class="row">
         <span class="addlabel">Add</span>
-        ${ADD_KINDS.map((k) => `<button type="button" class="chip" data-act="new" data-kind="${k}" style="--c:${KINDS[k].color}"><i></i>${KINDS[k].label}</button>`).join("")}
+        ${ADD_KINDS.filter((k) => k !== "feeding" || this._ctx?.baby?.settings?.breastfeeding !== false)
+          .map((k) => `<button type="button" class="chip" data-act="new" data-kind="${k}" style="--c:${KINDS[k].color}"><i></i>${KINDS[k].label}</button>`).join("")}
         <button type="button" class="chip" data-act="pick" style="--c:${KINDS.photo.color}" title="Add photos (or drop them here)"><i></i>Photo</button>
         <input type="file" id="files" accept="image/*,.heic,.heif" multiple hidden>
         <span class="grow"></span>

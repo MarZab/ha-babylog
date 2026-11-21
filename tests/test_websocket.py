@@ -49,7 +49,7 @@ async def ws(hass: HomeAssistant, entry: MockConfigEntry, hass_ws_client, freeze
 
 
 async def test_babies(ws) -> None:
-    assert await ws("babylog/babies") == {"babies": [{"id": BABY, "name": "Ana", "first_day": "2026-10-31"}]}
+    assert await ws("babylog/babies") == {"babies": [{"id": BABY, "name": "Ana", "first_day": "2026-10-31", "settings": {"breastfeeding": True}}]}
 
 
 async def test_today_has_predictions_from_midnight(ws) -> None:
@@ -186,3 +186,13 @@ async def test_entries_of_every_kind(ws, entry: MockConfigEntry) -> None:
     assert (await ws.fail("babylog/entry/delete", entry_id="nope"))["code"] == "not_found"
     history = {r["id"]: r for r in (await entry.runtime_data.async_list(include_history=True))["records"]}
     assert [v["amount_ml"] for v in history[bottle["id"]]["history"]] == [90, 120]
+
+
+async def test_baby_settings(hass: HomeAssistant, ws, entry: MockConfigEntry, db_path) -> None:
+    assert (await ws("babylog/baby/settings", breastfeeding=False))["settings"] == {"breastfeeding": False}
+    assert (await ws("babylog/babies"))["babies"][0]["settings"] == {"breastfeeding": False}
+    # Kept in the database across a reload.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.baby_settings(BABY) == {"breastfeeding": False}
+    assert (await ws.fail("babylog/baby/settings", baby_id="nobody", breastfeeding=True))["code"] == "not_found"

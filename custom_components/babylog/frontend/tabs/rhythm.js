@@ -151,7 +151,7 @@ class RhythmTab extends JuniorTab {
           ${legend([
             ["Night sleep", C.night],
             ["Nap", C.sleep],
-            ["Feed (breast: L / R / B)", C.bottle],
+            ["Feed", C.bottle],
             ["Wet", C.wet],
             ["Poopy", C.poopy],
           ])}

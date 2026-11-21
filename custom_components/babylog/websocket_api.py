@@ -15,6 +15,8 @@ Writes (journal entries are the `comment` records the app syncs; through the
 store, so every change is a new version and the old one stays in history;
 `at` without a zone is Home Assistant's local time):
 - `babylog/comment/add`, `babylog/comment/update`, `babylog/comment/delete`
+- `babylog/baby/settings`: a baby's panel settings (breastfeeding: show
+  breast feeds in the add forms)
 - `babylog/entry/add`, `babylog/entry/update`, `babylog/entry/delete`: any
   kind (feeds, bottles, sleeps, diapers, notes)
 
@@ -75,6 +77,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_comment_update,
         ws_comment_delete,
         ws_entries,
+        ws_baby_settings,
         ws_entry_add,
         ws_entry_update,
         ws_entry_delete,
@@ -154,7 +157,14 @@ async def ws_babies(hass: HomeAssistant, connection: websocket_api.ActiveConnect
         out = []
         for baby_id, name in store.babies.items():
             first = _first_day(store, baby_id, tz)
-            out.append({"id": baby_id, "name": name, "first_day": first.isoformat() if first else None})
+            out.append(
+                {
+                    "id": baby_id,
+                    "name": name,
+                    "first_day": first.isoformat() if first else None,
+                    "settings": store.baby_settings(baby_id),
+                }
+            )
         return out
 
     connection.send_result(msg["id"], {"babies": await _run(hass, read)})
@@ -635,3 +645,20 @@ async def ws_entry_delete(hass: HomeAssistant, connection: websocket_api.ActiveC
         connection.send_error(msg["id"], "not_found", f"No entry {msg['entry_id']}")
         return
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "babylog/baby/settings",
+        vol.Optional("baby_id"): cv.string,
+        vol.Optional("breastfeeding"): cv.boolean,
+    }
+)
+@websocket_api.async_response
+async def ws_baby_settings(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Change a baby's panel settings; returns them all."""
+    if (found := _baby(connection, msg)) is None:
+        return
+    store, baby_id = found
+    changes = {k: msg[k] for k in ("breastfeeding",) if k in msg}
+    connection.send_result(msg["id"], {"settings": await store.async_set_baby_settings(baby_id, changes)})

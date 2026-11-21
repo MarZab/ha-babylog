@@ -138,6 +138,10 @@ URL (`/junior/<baby>/<tab>[/<YYYY-MM-DD>]`, `<baby>` a slug of the name such as
   totals) for milk, feeds, sleep, wet, poopy and diapers; partial periods are
   marked.
 
+The ⚙ in the panel's header holds a baby's settings: **Breastfeeding** (on by
+default) offers breast feeds when adding entries; turned off, only bottles
+(breast feeds already logged stay as they are).
+
 What you add, edit or delete in the panel reaches the app on its next sync
 (as a new version; nothing is lost; a delete is a soft delete). A sleep or
 feed without an end is running. Times are stored in UTC; everything shown,

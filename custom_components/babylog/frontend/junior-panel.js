@@ -55,6 +55,38 @@ class JuniorPanel extends HTMLElement {
     this._tabEls = {};
     this._loaded = {};
     this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
+    this.shadowRoot.addEventListener("change", (ev) => {
+      if (ev.target.dataset.setting) this._saveSetting(ev.target.dataset.setting, ev.target.checked);
+    });
+    this._settingsOpen = false;
+  }
+
+  // MARK: baby settings
+
+  async _saveSetting(key, value) {
+    const { babyId, tab } = this._parse();
+    this._settingsError = null;
+    try {
+      await this.ws("babylog/baby/settings", { baby_id: babyId, [key]: value });
+      await this._loadBabies();
+      this._tabEls[tab]?.refresh?.();
+    } catch (err) {
+      this._settingsError = err.message ?? String(err);
+    }
+    this._renderSettings();
+  }
+
+  _renderSettings() {
+    const box = this.shadowRoot.getElementById("settings");
+    if (!box) return;
+    const { baby } = this._parse();
+    box.hidden = !this._settingsOpen || !baby;
+    if (box.hidden) return;
+    const st = baby.settings ?? {};
+    box.innerHTML = `<div class="shead">${esc(baby.name)}</div>
+      <label class="toggle-row"><span><b>Breastfeeding</b><small>Offer breast feeds (left / right) when adding entries</small></span>
+        <input type="checkbox" data-setting="breastfeeding" ${st.breastfeeding !== false ? "checked" : ""}></label>
+      ${this._settingsError ? `<div class="serr">${esc(this._settingsError)}</div>` : ""}`;
   }
 
   set hass(hass) {
@@ -169,6 +201,14 @@ class JuniorPanel extends HTMLElement {
   // MARK: render
 
   _onClick(ev) {
+    if (ev.target.closest("[data-settings]")) {
+      this._settingsOpen = !this._settingsOpen;
+      return this._renderSettings();
+    }
+    if (this._settingsOpen && !ev.target.closest("#settings")) {
+      this._settingsOpen = false;
+      this._renderSettings();
+    }
     const el = ev.target.closest("[data-nav]");
     if (!el) return;
     ev.preventDefault();
@@ -221,9 +261,12 @@ class JuniorPanel extends HTMLElement {
           <ha-menu-button></ha-menu-button>
           ${back}
           <div class="title">${esc(title)}</div>
+          ${baby ? `<button class="gear" data-settings title="${esc(baby.name)}: settings" aria-label="Settings">⚙</button>` : ""}
         </div>
+        <div id="settings" class="settings" hidden></div>
         ${tabs}
         <div class="content">${body}</div>`;
+      this._renderSettings();
       const menu = this.shadowRoot.querySelector("ha-menu-button");
       if (menu) {
         menu.hass = this._hass;
@@ -265,6 +308,19 @@ const STYLE = `
   .toolbar { display:flex; align-items:center; gap:4px; height:var(--header-height,56px); padding:0 12px; box-sizing:border-box;
     background:var(--app-header-background-color); color:var(--app-header-text-color, white); border-bottom:var(--app-header-border-bottom, none); }
   .title { font-size:20px; flex:1; margin-left:4px; }
+  .gear { border:0; background:none; color:inherit; font-size:22px; line-height:1; cursor:pointer; width:40px; height:40px; border-radius:50%; }
+  .gear:hover { background:rgba(127,127,127,.15); }
+  .settings { position:absolute; right:12px; top:calc(var(--header-height,56px) - 4px); z-index:10; width:300px; max-width:calc(100vw - 24px);
+    box-sizing:border-box; padding:12px 14px; background:var(--card-background-color); color:var(--primary-text-color);
+    border:1px solid var(--divider-color); border-radius:12px; box-shadow:0 8px 28px rgba(0,0,0,.18); }
+  .settings[hidden] { display:none; }
+  .shead { font-weight:500; margin-bottom:8px; }
+  .toggle-row { display:flex; align-items:center; gap:12px; cursor:pointer; }
+  .toggle-row span { display:flex; flex-direction:column; flex:1; }
+  .toggle-row small { color:var(--secondary-text-color); font-size:12px; margin-top:2px; }
+  .toggle-row input { width:20px; height:20px; accent-color:var(--primary-color); }
+  .serr { color:var(--error-color, #db4437); font-size:13px; margin-top:8px; }
+  :host { position:relative; }
   .back { color:inherit; text-decoration:none; font-size:28px; line-height:1; padding:0 8px; }
   .tabs { display:flex; gap:4px; overflow-x:auto; padding:0 12px; background:var(--app-header-background-color);
     border-bottom:1px solid var(--divider-color); scrollbar-width:none; }

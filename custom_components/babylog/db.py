@@ -14,9 +14,11 @@ Tables:
 - `history`  every superseded or stale version, never removed
 - `photos`   the image file of each photo record (paths relative to the
              database's folder: YYYY/MM/DD/<id>.<ext>, and a JPEG thumbnail)
+- `baby_settings` per-baby panel settings (JSON values), e.g. breastfeeding
 - `meta`     schema version, last sync
 
-Schema 2 added `photos`; opening a schema 1 database adds it.
+Schema 2 added `photos`, schema 3 `baby_settings`; opening an older database
+adds them.
 """
 
 from __future__ import annotations
@@ -24,12 +26,13 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+import json
 from pathlib import Path
 import sqlite3
 import threading
 from typing import Any
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 MICROSECOND = timedelta(microseconds=1)
 
@@ -80,6 +83,12 @@ CREATE INDEX IF NOT EXISTS records_modified ON records (modified_at);
 CREATE INDEX IF NOT EXISTS records_baby_modified ON records (baby_id, modified_at);
 CREATE TABLE IF NOT EXISTS history (seq INTEGER PRIMARY KEY, {_COLUMNS});
 CREATE INDEX IF NOT EXISTS history_id ON history (id, modified_at);
+CREATE TABLE IF NOT EXISTS baby_settings (
+    baby_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (baby_id, key)
+);
 CREATE TABLE IF NOT EXISTS photos (
     record_id TEXT PRIMARY KEY,
     file TEXT NOT NULL,
@@ -193,6 +202,13 @@ class Database:
         with self._cursor() as conn:
             return dict(conn.execute("SELECT id, name FROM babies ORDER BY rowid"))
 
+    def baby_settings(self) -> dict[str, dict[str, Any]]:
+        with self._cursor() as conn:
+            out: dict[str, dict[str, Any]] = {}
+            for baby_id, key, value in conn.execute("SELECT baby_id, key, value FROM baby_settings"):
+                out.setdefault(baby_id, {})[key] = json.loads(value)
+            return out
+
     def meta(self, key: str) -> str | None:
         with self._cursor() as conn:
             row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
@@ -294,6 +310,13 @@ class Transaction:
         self._conn.execute(
             "INSERT INTO babies (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name",
             (baby_id, name),
+        )
+
+    def set_baby_setting(self, baby_id: str, key: str, value: Any) -> None:
+        self._conn.execute(
+            "INSERT INTO baby_settings (baby_id, key, value) VALUES (?, ?, ?)"
+            " ON CONFLICT (baby_id, key) DO UPDATE SET value = excluded.value",
+            (baby_id, key, json.dumps(value)),
         )
 
     def set_meta(self, key: str, value: str | None) -> None:
