@@ -629,8 +629,8 @@ const STYLE = `
   .grow { flex:1; }
   textarea { width:100%; resize:none; font-size:15px; line-height:1.5; min-height:38px; overflow:auto; }
   input[type="datetime-local"], input[type="number"] { color-scheme:light dark; }
-  .note { background:color-mix(in srgb, var(--note) 9%, var(--card-background-color, white)); border:1px solid
-    color-mix(in srgb, var(--note) 35%, var(--divider-color)); border-radius:14px; padding:10px 12px; margin:4px 0 14px; }
+  .note { background:var(--secondary-background-color); border:1px solid var(--divider-color); border-radius:14px;
+    padding:10px 12px; margin:4px 0 14px; }
   .note textarea { border:0; background:none; padding:4px 2px; box-shadow:none; outline:none; }
   .note .send { display:none; }
   .note.has-text .send { display:inline-block; }
@@ -640,8 +640,8 @@ const STYLE = `
   .chip:hover { border-color:var(--c); background:color-mix(in srgb, var(--c) 14%, var(--card-background-color)); }
   .chip i { width:9px; height:9px; border-radius:50%; background:var(--c); }
   .adding { margin:4px 0 14px; }
-  .entry-form { border:1px solid color-mix(in srgb, var(--c) 45%, var(--divider-color)); border-radius:14px; padding:10px 12px;
-    background:color-mix(in srgb, var(--c) 8%, var(--card-background-color, white)); }
+  .entry-form { border:1px solid var(--divider-color); border-left:3px solid var(--c); border-radius:14px; padding:10px 12px;
+    background:var(--secondary-background-color); }
   .editing { padding-left:0; }
   .editing::before { display:none; }
   .ftitle { display:flex; align-items:center; gap:8px; font-weight:500; font-size:14px; }
@@ -653,7 +653,8 @@ const STYLE = `
   .when .now { font-size:12px; margin-left:4px; }
   .has-end .running, .has-end .now { display:none; }
   .amount { flex-direction:column; }
-  .amount input { width:90px; }
+  .amount input { width:90px; padding-right:30px; -moz-appearance:textfield; appearance:textfield; }
+  .amount input::-webkit-inner-spin-button, .amount input::-webkit-outer-spin-button { -webkit-appearance:none; margin:0; }
   .amount em { position:absolute; right:8px; bottom:7px; font-style:normal; font-size:12px; }
   .toggles { display:inline-flex; gap:6px; }
   .toggle { border:1px solid var(--divider-color); background:var(--card-background-color); color:var(--primary-text-color);
