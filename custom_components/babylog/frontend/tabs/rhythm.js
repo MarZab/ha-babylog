@@ -223,9 +223,7 @@ class RhythmTab extends JuniorTab {
     const notes = (d.events ?? []).filter((e) => e.kind === "comment" && e.comment).sort((a, b) => a.minute - b.minute);
     const notesText = notes.map((e) => `${clock(e.minute)} ${e.comment}`).join("\n");
     return `<div class="row grid-row${isToday ? " today" : ""}" data-date="${d.date}" role="link" tabindex="0" title="Open ${esc(main)} ${esc(sub)}">
-      <div class="date"><b>${esc(main)}</b><span>${esc(sub)}</span>${
-        photos ? `<em class="photos" title="${photos} photo${photos === 1 ? "" : "s"}"><svg viewBox="0 0 16 13" aria-hidden="true"><rect x="0.5" y="2" width="15" height="10.5" rx="2.5"/><rect x="5" y="0.5" width="6" height="3" rx="1"/><circle cx="8" cy="7.2" r="2.6" class="lens"/></svg>${photos}</em>` : ""
-      }</div>
+      <div class="date"><b>${esc(main)}</b><span>${esc(sub)}</span></div>
       <svg class="strip" preserveAspectRatio="none">${svg}</svg>
       <div class="tot">
         <span title="Milk"><i style="background:${C.bottle}"></i>${d.milk_ml ? Math.round(d.milk_ml) : `<span class="zero">0</span>`}<small>mL</small></span>
@@ -234,7 +232,9 @@ class RhythmTab extends JuniorTab {
         <span title="Wet diapers"><i style="background:${C.wet}"></i>${n(d.wet)}</span>
         <span title="Poopy diapers"><i style="background:${C.poopy}"></i>${n(d.poopy)}</span>
       </div>
-      <div class="notes${notes.length ? "" : " none"}" title="${esc(notesText)}">${notes
+      <div class="notes${notes.length || photos ? "" : " none"}" title="${esc(notesText)}">${
+        photos ? `<em class="photos" title="${photos} photo${photos === 1 ? "" : "s"}"><svg viewBox="0 0 16 13" aria-hidden="true"><rect x="0.5" y="2" width="15" height="10.5" rx="2.5"/><rect x="5" y="0.5" width="6" height="3" rx="1"/><circle cx="8" cy="7.2" r="2.6" class="lens"/></svg>${photos}</em>` : ""
+      }${notes
         .map((e) => `<span><time>${clock(e.minute)}</time> ${esc(e.comment)}</span>`)
         .join(" ")}</div>
     </div>`;
@@ -317,10 +317,10 @@ const STYLE = `
   .date b { font-weight:500; }
   .date span { color:var(--secondary-text-color); font-size:12px; }
   .today .date b { color:var(--primary-color); }
-  .date .photos { display:inline-flex; align-items:center; gap:4px; align-self:flex-start; margin-top:3px; padding:1px 7px 1px 6px;
+  .notes .photos { display:inline-flex; align-items:center; gap:4px; vertical-align:1px; margin-right:8px; padding:0 7px 0 6px;
     border-radius:10px; font-style:normal; font-size:11px; font-weight:500; line-height:16px; color:#fff; background:#6fa8dc; }
-  .date .photos svg { width:12px; height:10px; fill:currentColor; }
-  .date .photos .lens { fill:#6fa8dc; }
+  .notes .photos svg { width:12px; height:10px; fill:currentColor; }
+  .notes .photos .lens { fill:#6fa8dc; }
   .strip { width:100%; height:30px; display:block; overflow:visible; }
   .tick { stroke:var(--divider-color); stroke-width:1; opacity:.7; }
   .future { fill:var(--card-background-color, white); opacity:.45; }
@@ -333,7 +333,6 @@ const STYLE = `
     .axis .date, .head-tot, .head-notes { display:none; }
     .row { grid-template-columns:auto minmax(0,1fr); padding:6px 2px; }
     .row .date { flex-direction:row; gap:6px; align-items:baseline; padding-left:2px; }
-    .row .date .photos { margin-top:0; align-self:center; }
     .row .strip { grid-column:1 / -1; grid-row:2; height:28px; }
     .row .tot { display:flex; justify-content:flex-end; gap:9px; font-size:12px; }
     .tot i { display:inline-block; }
