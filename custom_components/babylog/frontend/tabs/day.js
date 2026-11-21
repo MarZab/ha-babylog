@@ -162,7 +162,6 @@ class DayTab extends JuniorTab {
           <ha-card>
             <div class="head"><h2>${d.today ? "Today" : "Timeline"}</h2>${legendHtml(d.today)}</div>
             ${timeline(d, lang, this._chartWidth())}
-            ${d.today ? upcoming(d, lang) : ""}
           </ha-card>
           <ha-card class="journal"><div class="head"><h2>Journal</h2></div><div id="journal"></div></ha-card>
         </div>
@@ -351,26 +350,6 @@ function timeline(d, lang, width = 760) {
 
 const clockOf = (min) => `${pad(Math.floor(min / 60) % 24)}:${pad(Math.floor(min % 60))}`;
 
-/** The next predicted events as text: "Feed ~13:45 · Nap ~13:10–14:18 · Bedtime ~18:20". */
-function upcoming(d, lang) {
-  const out = [];
-  let sleep = null;
-  for (const e of d.forecast.events) {
-    if (out.length >= 6) break;
-    const t = timeOf(e.likely, lang);
-    if (e.type === "feed") out.push(["Feed", `~${t}`, C.bottle]);
-    else if (e.type === "sleep") sleep = [SLEEP_LABEL[e.kind] ?? "Sleep", t];
-    else if (e.type === "wake") {
-      if (sleep) out.push([sleep[0], `~${sleep[1]}–${t}`, C.sleep]);
-      else out.push([e.kind === "morning" ? "Up for the day" : "Wakes", `~${t}`, C.night]);
-      sleep = null;
-    }
-  }
-  if (sleep) out.push([sleep[0], `~${sleep[1]}`, C.sleep]);
-  if (!out.length) return `<div class="empty upcoming">Not enough recent data to predict yet.</div>`;
-  return `<div class="upcoming">${out.map(([a, b, c]) => `<span><i style="background:${c}"></i>${esc(a)} <b>${esc(b)}</b></span>`).join("")}</div>`;
-}
-
 const STYLE = `
   .daybar { position:relative; display:flex; align-items:center; gap:6px; margin-bottom:16px; padding:6px 8px;
     background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:var(--ha-card-border-radius, 12px); }
@@ -420,11 +399,7 @@ const STYLE = `
     border-radius:0 0 var(--ha-card-border-radius,12px) var(--ha-card-border-radius,12px); padding:8px 16px; font-size:13px; color:var(--secondary-text-color); }
   .tilewrap:not(:has(.next)) ha-card { border-radius:var(--ha-card-border-radius,12px); }
   line.midnight { stroke:var(--secondary-text-color); stroke-dasharray:3 3; }
-  .upcoming { display:flex; flex-wrap:wrap; gap:6px 16px; margin-top:10px; font-size:13px; color:var(--secondary-text-color); }
   .sideletter { font-size:10px; font-weight:700; fill:#fff; text-anchor:middle; pointer-events:none; }
-  .upcoming span { display:inline-flex; align-items:center; gap:6px; }
-  .upcoming i { width:10px; height:10px; border-radius:3px; display:inline-block; }
-  .upcoming b { color:var(--primary-text-color); font-weight:500; }
   @media (max-width: 1100px) { .week { margin-left:4px; padding-left:8px; } .wd { width:32px; } }
   @media (max-width: 870px) {
     .layout { grid-template-columns:1fr; }
