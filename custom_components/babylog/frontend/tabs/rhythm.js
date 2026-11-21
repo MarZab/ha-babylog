@@ -152,6 +152,7 @@ class RhythmTab extends JuniorTab {
           <div class="tot head-tot">
             <span title="Milk">mL</span><span title="Sleep">Sleep</span><span title="Feeds">Feeds</span><span title="Wet diapers">Wet</span><span title="Poopy diapers">Poopy</span>
           </div>
+          <div class="notes head-notes">Journal</div>
         </div>
         <div id="rows">${days.map((d) => this._row(d)).join("")}</div>
         <div id="foot" class="foot"></div>
@@ -221,6 +222,8 @@ class RhythmTab extends JuniorTab {
       svg += `<line x1="${x}" x2="${x}" y1="-3" y2="100%" class="now"/>`;
     }
     const n = (v) => (v ? v : `<span class="zero">0</span>`);
+    const notes = (d.events ?? []).filter((e) => e.kind === "comment" && e.comment).sort((a, b) => a.minute - b.minute);
+    const notesText = notes.map((e) => `${clock(e.minute)} ${e.comment}`).join("\n");
     return `<div class="row grid-row${today ? " today" : ""}" data-date="${d.date}" role="link" tabindex="0" title="Open ${esc(main)} ${esc(sub)}">
       <div class="date"><b>${esc(main)}</b><span>${esc(sub)}</span></div>
       <svg class="strip" preserveAspectRatio="none">${svg}</svg>
@@ -231,6 +234,9 @@ class RhythmTab extends JuniorTab {
         <span title="Wet diapers"><i style="background:${C.wet}"></i>${n(d.wet)}</span>
         <span title="Poopy diapers"><i style="background:${C.poopy}"></i>${n(d.poopy)}</span>
       </div>
+      <div class="notes${notes.length ? "" : " none"}" title="${esc(notesText)}">${notes
+        .map((e) => `<span><time>${clock(e.minute)}</time> ${esc(e.comment)}</span>`)
+        .join(" ")}</div>
     </div>`;
   }
 
@@ -284,7 +290,12 @@ const STYLE = `
   :host { container-type:inline-size; }
   .card { padding:12px 16px 8px; }
   .top { display:flex; justify-content:flex-end; margin-bottom:6px; }
-  .grid-row { display:grid; grid-template-columns:84px minmax(0,1fr) auto; align-items:center; column-gap:12px; }
+  .grid-row { display:grid; grid-template-columns:84px minmax(0,1fr) auto minmax(140px, 22%); align-items:center; column-gap:12px; }
+  .notes { font-size:12px; line-height:1.3; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+    overflow-wrap:anywhere; }
+  .notes time { color:var(--secondary-text-color); font-variant-numeric:tabular-nums; }
+  .notes span + span::before { content:"· "; color:var(--secondary-text-color); }
+  .head-notes { color:var(--secondary-text-color); font-size:12px; display:block; }
   .axis { position:sticky; top:0; z-index:2; background:var(--ha-card-background, var(--card-background-color, white));
     padding:6px 0 4px; border-bottom:1px solid var(--divider-color); margin-bottom:4px; }
   .hours { position:relative; height:16px; }
@@ -313,13 +324,15 @@ const STYLE = `
     .card { padding:10px 10px 6px; }
     .top { justify-content:flex-start; }
     .grid-row { grid-template-columns:minmax(0,1fr); row-gap:3px; }
-    .axis .date, .head-tot { display:none; }
+    .axis .date, .head-tot, .head-notes { display:none; }
     .row { grid-template-columns:auto minmax(0,1fr); padding:6px 2px; }
     .row .date { flex-direction:row; gap:6px; align-items:baseline; padding-left:2px; }
     .row .strip { grid-column:1 / -1; grid-row:2; height:28px; }
     .row .tot { display:flex; justify-content:flex-end; gap:9px; font-size:12px; }
     .tot i { display:inline-block; }
     .tot small { display:inline; }
+    .row .notes { grid-column:1 / -1; grid-row:3; padding-left:2px; }
+    .row .notes.none { display:none; }
   }
 `;
 
