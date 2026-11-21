@@ -59,6 +59,10 @@ async def test_today_has_predictions_from_midnight(ws) -> None:
     assert day["summary"]["feeds"] == 6 and day["summary"]["milk_ml"] == 60
     assert day["day"]["wet"] == 0 and len(day["day"]["segments"]) >= 5
     assert day["prediction"]["feed"] and day["prediction"]["sleep"]
+    # Every entry started today, newest first, with its kind.
+    assert day["entries"] and all(e["date"] == "2026-11-07" for e in day["entries"])
+    assert [e["at"] for e in day["entries"]] == sorted((e["at"] for e in day["entries"]), reverse=True)
+    assert {"sleep", "feeding", "bottle"} <= {e["kind"] for e in day["entries"]}
     assert day["forecast"]["start"].startswith("2026-11-07T00:00:00")
     assert day["forecast"]["past"]  # logged since midnight, inline
 
@@ -142,3 +146,43 @@ async def test_overlapping_entries_count_once(ws, entry: MockConfigEntry) -> Non
     again = (await ws("babylog/day", date="2026-11-03"))["day"]
     assert again["sleep_min"] == day["sleep_min"] + 60  # only 14:30-15:30 is new
     assert again["sleeps"] == day["sleeps"] + 1
+
+
+async def test_entries_of_every_kind(ws, entry: MockConfigEntry) -> None:
+    """The Journal tab: every entry newest first, paged; add, edit and delete any kind."""
+    page = await ws("babylog/entries", limit=5)
+    assert len(page["entries"]) == 5 and page["next"]
+    kinds = {e["kind"] for e in page["entries"]}
+    assert kinds <= {"sleep", "feeding", "bottle", "diaper", "comment"}
+    assert all(page["entries"][i]["at"] >= page["entries"][i + 1]["at"] for i in range(4))
+    only = await ws("babylog/entries", kinds=["bottle"], limit=3)
+    assert {e["kind"] for e in only["entries"]} == {"bottle"} and only["entries"][0]["amount_ml"] == 60
+
+    seen, before = 0, None
+    while True:
+        p = await ws("babylog/entries", limit=40, **({"before": before} if before else {}))
+        seen += len(p["entries"])
+        if not (before := p["next"]):
+            break
+    assert seen == (await entry.runtime_data.async_list())["count"]
+
+    bottle = await ws("babylog/entry/add", kind="bottle", at="2026-11-07T15:50", end="2026-11-07T16:00", amount_ml=90)
+    assert bottle["amount_ml"] == 90 and bottle["end"].startswith("2026-11-07T16:00")
+    diaper = await ws("babylog/entry/add", kind="diaper", wet=True, pooped=True)
+    assert diaper["wet"] and diaper["pooped"] and diaper["end"] is None
+
+    assert (await ws.fail("babylog/entry/add", kind="sleep", at="2026-11-07T10:00", end="2026-11-07T09:00"))["message"] == "The end is before the start."
+    assert (await ws.fail("babylog/entry/add", kind="diaper", end="2026-11-07T09:00"))["code"] == "invalid_format"
+    assert (await ws.fail("babylog/entry/add", kind="comment", text=" "))["message"] == "The note is empty."
+
+    edited = await ws("babylog/entry/update", entry_id=bottle["id"], amount_ml=120, text="refused the end")
+    assert edited["amount_ml"] == 120 and edited["text"] == "refused the end" and edited["end"] == bottle["end"]
+    assert (await ws.fail("babylog/entry/update", entry_id=bottle["id"], end="2026-11-07T15:00"))["code"] == "invalid_format"
+    running = await ws("babylog/entry/update", entry_id=bottle["id"], end=None)
+    assert running["end"] is None  # a session without an end is running
+
+    await ws("babylog/entry/delete", entry_id=diaper["id"], baby_id=BABY)
+    assert (await ws.fail("babylog/entry/update", entry_id=diaper["id"], wet=False))["code"] == "not_found"
+    assert (await ws.fail("babylog/entry/delete", entry_id="nope"))["code"] == "not_found"
+    history = {r["id"]: r for r in (await entry.runtime_data.async_list(include_history=True))["records"]}
+    assert [v["amount_ml"] for v in history[bottle["id"]]["history"]] == [90, 120]

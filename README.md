@@ -123,18 +123,22 @@ work. It updates by itself when the app syncs.
   timeline from midnight, one row for sleep and one for feeds, with what was
   logged and, on today, the predictions until 16 hours from now (the next
   window pale, later predictions as their likely times). Below it the day's
-  journal: add, edit and delete entries.
+  log, as on the Journal tab.
 - **Rhythm**: every day, newest first: a 24-hour strip of sleep, feeds and
   diapers with the day's totals; scroll down for older days, click a day to
   open it.
-- **Journal**: every journal entry, newest first, with edit and delete.
+- **Journal**: every entry (notes, sleeps, breast feeds, bottles, diapers),
+  newest first by day, with filters. On top an add box: write a note, or add a
+  sleep, breast feed, bottle or diaper with its times and details. Every entry
+  can be edited (times, amount, sides, wet / poopy, note) or deleted.
 - **Statistics**: one chart per day, week or month (per day on average, or
   totals) for milk, feeds, sleep, wet, poopy and diapers; partial periods are
   marked.
 
-Journal entries are the app's notes (comments): what you add, edit or delete
-in the panel reaches the app on its next sync (as a new version; nothing is
-lost). Times you type are Home Assistant's local time.
+What you add, edit or delete in the panel reaches the app on its next sync
+(as a new version; nothing is lost; a delete is a soft delete). A sleep or
+feed without an end is running. Times you type are Home Assistant's local
+time.
 
 ## Predictions
 

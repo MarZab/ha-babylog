@@ -9,11 +9,14 @@ Reads (each queries only the range it returns, in the executor):
 - `babylog/days`              a page of days, newest first (Rhythm)
 - `babylog/journal`           a page of journal entries, newest first
 - `babylog/statistics`        totals per day, week or month, oldest first
+- `babylog/entries`           a page of entries of every kind, newest first
 
 Writes (journal entries are the `comment` records the app syncs; through the
 store, so every change is a new version and the old one stays in history;
 `at` without a zone is Home Assistant's local time):
 - `babylog/comment/add`, `babylog/comment/update`, `babylog/comment/delete`
+- `babylog/entry/add`, `babylog/entry/update`, `babylog/entry/delete`: any
+  kind (feeds, bottles, sleeps, diapers, notes)
 
 Pages take a cursor from the previous answer (`next`) and return `next: null`
 at the start of the log.
@@ -21,6 +24,7 @@ at the start of the log.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 import uuid
@@ -33,7 +37,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from .const import KIND_COMMENT
+from .const import KIND_COMMENT, KINDS, SESSION_KINDS
 from .predict import FORECAST_HOURS, forecast, predict
 from .record import Record, as_utc
 from .services import get_store, resolve_baby
@@ -69,6 +73,10 @@ def async_register(hass: HomeAssistant) -> None:
         ws_comment_add,
         ws_comment_update,
         ws_comment_delete,
+        ws_entries,
+        ws_entry_add,
+        ws_entry_update,
+        ws_entry_delete,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -178,6 +186,10 @@ async def ws_day(hass: HomeAssistant, connection: websocket_api.ActiveConnection
             "journal": [
                 _journal_entry(r, tz)
                 for r in reversed(store.comments(baby_id, before=_day_start(day + timedelta(days=1), tz), since=start))
+            ],
+            # Every entry started that day, newest first (the Day tab's log).
+            "entries": [
+                _entry_out(r, tz) for r in store.entries(baby_id, before=_day_start(day + timedelta(days=1), tz), since=start)
             ],
             "now": now.isoformat(),
             "prediction": None,
@@ -455,3 +467,165 @@ async def ws_comment_update(hass: HomeAssistant, connection: websocket_api.Activ
 @websocket_api.async_response
 async def ws_comment_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     await _edit(connection, msg)
+
+
+# MARK: entries of every kind (Journal tab)
+
+ENTRY_FIELDS = {
+    vol.Optional("end"): vol.Any(None, cv.datetime),
+    vol.Optional("wet"): cv.boolean,
+    vol.Optional("pooped"): cv.boolean,
+    vol.Optional("left_breast"): cv.boolean,
+    vol.Optional("right_breast"): cv.boolean,
+    vol.Optional("amount_ml"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=0, max=2000))),
+    vol.Optional("text"): vol.Any(None, vol.All(cv.string, vol.Length(max=MAX_TEXT))),
+}
+
+
+def _entry_out(r: Record, tz: tzinfo) -> dict[str, Any]:
+    return {
+        **_journal_entry(r, tz),
+        "kind": r.kind,
+        "end": r.ended_at.isoformat() if r.ended_at else None,
+        "wet": r.wet,
+        "pooped": r.pooped,
+        "left_breast": r.left_breast,
+        "right_breast": r.right_breast,
+        "amount_ml": r.amount_ml,
+    }
+
+
+def _changes(msg: dict[str, Any]) -> dict[str, Any]:
+    """Record fields from a message (times without a zone: HA local time)."""
+    out: dict[str, Any] = {}
+    if "at" in msg:
+        out["started_at"] = _at(msg["at"])
+    if "end" in msg:
+        out["ended_at"] = _at(msg["end"]) if msg["end"] else None
+    if "text" in msg:
+        out["comment"] = (msg["text"] or "").strip() or None
+    for key in ("wet", "pooped", "left_breast", "right_breast", "amount_ml"):
+        if key in msg:
+            out[key] = msg[key]
+    return out
+
+
+def _check(r: Record) -> str | None:
+    """What is wrong with a record as the panel would save it, or None."""
+    if r.kind in SESSION_KINDS:
+        if r.ended_at is not None and r.ended_at < r.started_at:
+            return "The end is before the start."
+    elif r.ended_at is not None:
+        return "Only sleeps and feeds have an end."
+    if r.kind == KIND_COMMENT and not (r.comment or "").strip():
+        return "The note is empty."
+    return None
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "babylog/entries",
+        vol.Optional("baby_id"): cv.string,
+        vol.Optional("kinds"): vol.All(cv.ensure_list, [vol.In(KINDS)]),
+        vol.Optional("before"): _cursor,
+        vol.Optional("limit", default=50): vol.All(vol.Coerce(int), vol.Range(min=1, max=200)),
+    }
+)
+@websocket_api.async_response
+async def ws_entries(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Every live entry (or those of `kinds`), newest first, paged like babylog/journal."""
+    if (found := _baby(connection, msg)) is None:
+        return
+    store, baby_id = found
+
+    def read() -> dict[str, Any]:
+        tz = _tz()
+        limit = msg["limit"]
+        rows = store.entries(baby_id, msg.get("kinds"), limit=limit + 1, before_cursor=msg.get("before"))
+        more = len(rows) > limit
+        rows = rows[:limit]
+        last = rows[-1] if rows else None
+        return {
+            "entries": [_entry_out(r, tz) for r in rows],
+            "next": f"{last.started_at.isoformat()}|{last.id}" if more and last else None,
+        }
+
+    connection.send_result(msg["id"], await _run(hass, read))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "babylog/entry/add",
+        vol.Optional("baby_id"): cv.string,
+        vol.Required("kind"): vol.In(KINDS),
+        vol.Optional("at"): cv.datetime,
+        **ENTRY_FIELDS,
+    }
+)
+@websocket_api.async_response
+async def ws_entry_add(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """A new entry of any kind (a session without `end` is running now)."""
+    if (found := _baby(connection, msg)) is None:
+        return
+    store, baby_id = found
+    now = dt_util.utcnow()
+    fields = {"started_at": now, **_changes(msg)}
+    record = Record.from_dict(
+        {"id": str(uuid.uuid4()).upper(), "baby_id": baby_id, "kind": msg["kind"], "modified_at": now, **fields}
+    )
+    if problem := _check(record):
+        connection.send_error(msg["id"], "invalid_format", problem)
+        return
+    await store.async_upsert([record.as_dict()])
+    connection.send_result(msg["id"], _entry_out(record, _tz()))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "babylog/entry/update",
+        vol.Optional("baby_id"): cv.string,
+        vol.Required("entry_id"): cv.string,
+        vol.Optional("at"): cv.datetime,
+        **ENTRY_FIELDS,
+    }
+)
+@websocket_api.async_response
+async def ws_entry_update(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Change an entry: a new version stamped now (the old one stays in history)."""
+    try:
+        store = get_store(hass)
+    except ServiceValidationError as err:
+        connection.send_error(msg["id"], "not_loaded", str(err))
+        return
+    raw = await hass.async_add_executor_job(store.db.record, msg["entry_id"])
+    if raw is None or raw["deleted_at"] is not None:
+        connection.send_error(msg["id"], "not_found", f"No entry {msg['entry_id']}")
+        return
+    changes = _changes(msg)
+    if problem := _check(replace(Record.from_dict(raw), **changes)):
+        connection.send_error(msg["id"], "invalid_format", problem)
+        return
+    try:
+        updated = await store.async_edit(msg["entry_id"], **changes)
+    except KeyError:
+        connection.send_error(msg["id"], "not_found", f"No entry {msg['entry_id']}")
+        return
+    connection.send_result(msg["id"], _entry_out(updated, _tz()))
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "babylog/entry/delete", vol.Optional("baby_id"): cv.string, vol.Required("entry_id"): cv.string}
+)
+@websocket_api.async_response
+async def ws_entry_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Soft delete (the app gets it on its next sync)."""
+    try:
+        store = get_store(hass)
+    except ServiceValidationError as err:
+        connection.send_error(msg["id"], "not_loaded", str(err))
+        return
+    result = await store.async_delete([msg["entry_id"]])
+    if result["missing"]:
+        connection.send_error(msg["id"], "not_found", f"No entry {msg['entry_id']}")
+        return
+    connection.send_result(msg["id"], result)

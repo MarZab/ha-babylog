@@ -4,7 +4,8 @@
 // 14 days; on today also the next predicted feed and sleep). Left: the day's
 // timeline from midnight, one row for sleep and one for feeds, with what was
 // logged and, on today, the predictions after now (to now + 16 h); below it the
-// day's journal (comment entries) with editing, deleting and an input to add
+// day's log: every entry (notes, sleeps, feeds, diapers) with an add box on top,
+// editing and deleting (the <junior-journal> component, as on the Journal tab), to add
 // one. Data: babylog/day; writes: babylog/comment/add|update|delete.
 
 import { BASE_STYLE, C, JuniorTab, addDays, esc, hm, isoDate, pad, parseDate, tile } from "../common.js";
@@ -94,8 +95,8 @@ class DayTab extends JuniorTab {
     if (slot && d) {
       const j = this._journalEl;
       j.ctx = this.ctx;
-      j.options = { day: d.date, compose: "bottom", groups: false, link: false, empty: "Nothing in the journal for this day yet." };
-      j.entries = d.journal;
+      j.options = { day: d.date, add: true, groups: false, link: false, empty: "Nothing logged on this day yet." };
+      j.entries = d.entries;
       slot.replaceWith(j);
     }
   }

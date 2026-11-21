@@ -425,10 +425,26 @@ class BabyLogStore:
         limit: int | None = None,
         before_cursor: tuple[datetime, str] | None = None,
     ) -> list[Record]:
-        """Live journal entries (comments) started in [since, before), newest
-        first (ties by id). `before_cursor` (time, id of the last entry of a
-        page) continues after that entry."""
-        where, params = f"baby_id = ? AND {_LIVE} AND kind = ?", [baby_id, KIND_COMMENT]
+        """Live journal entries (comments) started in [since, before), newest first."""
+        return self.entries(baby_id, [KIND_COMMENT], before, since, limit, before_cursor)
+
+    def entries(
+        self,
+        baby_id: str,
+        kinds: Iterable[str] | None = None,
+        before: datetime | None = None,
+        since: datetime | None = None,
+        limit: int | None = None,
+        before_cursor: tuple[datetime, str] | None = None,
+    ) -> list[Record]:
+        """Live records (of `kinds`, default all) started in [since, before),
+        newest first (ties by id). `before_cursor` (time, id of the last entry
+        of a page) continues after that entry."""
+        where, params = f"baby_id = ? AND {_LIVE}", [baby_id]
+        if kinds is not None:
+            kind_sql, kind_params = _kinds(kinds)
+            where += f" AND {kind_sql}"
+            params += kind_params
         if before_cursor is not None:
             at, record_id = before_cursor
             where += " AND (started_at < ? OR (started_at = ? AND id > ?))"

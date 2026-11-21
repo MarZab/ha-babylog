@@ -1,19 +1,32 @@
-// Journal tab: every journal entry (the app's comments), newest first, grouped
-// by day, with a writing box on top. Infinite scroll to the oldest entry.
-// Drawing, writing, editing and deleting are the <junior-journal> component's
-// (../journal.js); this tab pages through babylog/journal (pages of 30, `next`
-// cursor) and reloads after a change.
+// Journal tab: every entry (notes, sleeps, feeds, diapers), newest first,
+// grouped by day, with an add box on top and filter chips. Infinite scroll to
+// the oldest entry. Drawing, adding, editing and deleting are the
+// <junior-journal> component's (../journal.js); this tab pages through
+// babylog/entries (pages of 50, `next` cursor) and reloads after a change.
 
-import { BASE_STYLE, JuniorTab, esc } from "../common.js";
+import { BASE_STYLE, C, JuniorTab, esc } from "../common.js";
 import "../journal.js";
 
-const PAGE = 30;
+const PAGE = 50;
+const FILTERS = [
+  { id: "all", label: "All", kinds: null },
+  { id: "notes", label: "Notes", kinds: ["comment"], color: C.note },
+  { id: "sleep", label: "Sleep", kinds: ["sleep"], color: C.sleep },
+  { id: "feeds", label: "Feeds", kinds: ["feeding", "bottle"], color: C.bottle },
+  { id: "diapers", label: "Diapers", kinds: ["diaper"], color: C.wet },
+];
+let FILTER = "all"; // kept while the panel is open
 
 class JournalTab extends JuniorTab {
   constructor() {
     super();
     this.shadowRoot.addEventListener("click", (ev) => {
       if (ev.target.closest("[data-act=retry]")) this._entries ? this._fetchMore() : this.load();
+      const f = ev.target.closest("[data-filter]");
+      if (f && f.dataset.filter !== FILTER) {
+        FILTER = f.dataset.filter;
+        this.load();
+      }
     });
     this.shadowRoot.addEventListener("journal-changed", () => this.refresh());
   }
@@ -45,10 +58,15 @@ class JournalTab extends JuniorTab {
     this._fetchFirst(Math.min(100, Math.max(PAGE, this._entries.length)));
   }
 
+  get _kinds() {
+    const kinds = FILTERS.find((f) => f.id === FILTER)?.kinds;
+    return kinds ? { kinds } : {};
+  }
+
   async _fetchFirst(limit = PAGE) {
     const gen = this._gen;
     try {
-      const res = await this.ctx.ws("babylog/journal", { limit });
+      const res = await this.ctx.ws("babylog/entries", { limit, ...this._kinds });
       if (gen !== this._gen) return;
       this._entries = res.entries;
       this._next = res.next;
@@ -66,7 +84,7 @@ class JournalTab extends JuniorTab {
     this._loading = true;
     this._moreError = null;
     try {
-      const res = await this.ctx.ws("babylog/journal", { before: this._next, limit: PAGE });
+      const res = await this.ctx.ws("babylog/entries", { before: this._next, limit: PAGE, ...this._kinds });
       if (gen !== this._gen) return;
       const seen = new Set(this._entries.map((e) => e.id));
       this._entries = this._entries.concat(res.entries.filter((e) => !seen.has(e.id)));
@@ -85,7 +103,9 @@ class JournalTab extends JuniorTab {
   _shell() {
     this.shadowRoot.innerHTML = `<style>${BASE_STYLE}${STYLE}</style>
       <ha-card class="journal">
-        <div class="head"><h2>Journal</h2></div>
+        <div class="head"><h2>Journal</h2>
+          <div class="filters">${FILTERS.map((f) => `<button class="filter${f.id === FILTER ? " on" : ""}" data-filter="${f.id}" style="--c:${f.color ?? "var(--primary-color)"}">${f.color ? "<i></i>" : ""}${f.label}</button>`).join("")}</div>
+        </div>
         <junior-journal></junior-journal>
         <div class="foot"></div>
       </ha-card>`;
@@ -98,17 +118,17 @@ class JournalTab extends JuniorTab {
     if (!list || !foot) return;
     list.ctx = this.ctx;
     list.options = {
-      compose: "top",
+      add: true,
       groups: true,
       link: true,
-      empty: this._entries ? "No journal entries yet. Write the first one above, or add notes in the Junior app." : "",
+      empty: this._entries ? (FILTER === "all" ? "Nothing logged yet. Add the first entry above, or log in the Junior app." : "Nothing of this kind logged yet.") : "",
     };
     list.entries = this._entries ?? [];
     if (this._error) foot.innerHTML = `<span class="err">Couldn't load the journal: ${esc(this._error)}</span> <button class="link" data-act="retry">Retry</button>`;
     else if (!this._entries) foot.innerHTML = `<span class="spinner"></span>`;
     else if (this._moreError) foot.innerHTML = `<span class="err">Couldn't load more: ${esc(this._moreError)}</span> <button class="link" data-act="retry">Retry</button>`;
     else if (this._next) foot.innerHTML = `<span class="spinner sentinel"></span>`;
-    else foot.innerHTML = this._entries.length ? `<span class="end">The first entry</span>` : "";
+    else foot.innerHTML = this._entries.length ? `<span class="end">The start of the log</span>` : "";
     this._observe();
   }
 
@@ -126,6 +146,11 @@ class JournalTab extends JuniorTab {
 
 const STYLE = `
   .journal { max-width:760px; margin:0 auto; padding:16px 20px 8px; }
+  .filters { display:flex; flex-wrap:wrap; gap:6px; }
+  .filter { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--divider-color); background:none; color:var(--primary-text-color);
+    font:inherit; font-size:13px; border-radius:16px; padding:3px 11px; cursor:pointer; }
+  .filter i { width:8px; height:8px; border-radius:50%; background:var(--c); }
+  .filter.on { border-color:var(--c); background:color-mix(in srgb, var(--c) 16%, transparent); font-weight:500; }
   .foot { text-align:center; padding:8px 0 12px; font-size:13px; color:var(--secondary-text-color); min-height:20px; }
   .end::before, .end::after { content:"—"; margin:0 8px; opacity:.5; }
   .err { color:var(--error-color, #db4437); }
