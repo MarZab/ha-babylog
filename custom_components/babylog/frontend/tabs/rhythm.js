@@ -1,7 +1,7 @@
-// Rhythm tab: one row per day, newest first, in weeks. Each row is a 24 h strip
-// in lanes (feeds on top; sleep, night sleep darker than naps; diaper ticks
-// below) with the day's totals, milk and sleep as bars against a usual day
-// (the 14 days before), and the day's journal. Scrolling down loads older days (`babylog/days` pages) until
+// Rhythm tab: one row per day, newest first, in weeks. Each row is a 24 h strip:
+// sleep (night sleep darker than naps) and feeds in one lane at the same height
+// (feeds on top; breast feeds marked L, R or B), diapers as circles below (wet,
+// poopy, or half and half), with the day's totals and journal. Scrolling down loads older days (`babylog/days` pages) until
 // the start of the log; clicking a row opens that day's Day tab.
 //
 // The strips use percentage coordinates (not a scaled viewBox) so they keep a
@@ -23,9 +23,9 @@ const toMin = (t) => {
 // Now, in Home Assistant's time zone.
 const nowMin = nowMinutes;
 
-// Strip lanes (px from the top of a 50 px strip).
-const LANE = { feed: [2, 12], sleep: [17, 37], diaper: [41, 49] };
-const USUAL_DAYS = 14;
+// Strip lanes (px from the top of a 44 px strip): sleep and feeds share one.
+const LANE = { main: [3, 31], diaper: [35, 44] };
+const SIDE = { left: "L", right: "R", breast: "B" };
 
 /** ISO week number of a date. */
 function isoWeek(d) {
@@ -150,8 +150,7 @@ class RhythmTab extends JuniorTab {
           ${legend([
             ["Night sleep", C.night],
             ["Nap", C.sleep],
-            ["Bottle", C.bottle],
-            ["Breast", C.breast],
+            ["Feed (breast: L / R / B)", C.bottle],
             ["Wet", C.wet],
             ["Poopy", C.poopy],
           ])}
@@ -160,7 +159,7 @@ class RhythmTab extends JuniorTab {
           <div class="date"></div>
           <div class="hours">${hours}</div>
           <div class="tot head-tot">
-            <span title="Milk, against a usual day (the 14 days before)">Milk</span><span title="Sleep, against a usual day (the 14 days before)">Sleep</span><span title="Feeds">Feeds</span><span title="Wet diapers">Wet</span><span title="Poopy diapers">Poopy</span>
+            <span title="Milk">mL</span><span title="Sleep">Sleep</span><span title="Feeds">Feeds</span><span title="Wet diapers">Wet</span><span title="Poopy diapers">Poopy</span>
           </div>
           <div class="notes head-notes">Journal</div>
         </div>
@@ -199,24 +198,6 @@ class RhythmTab extends JuniorTab {
     return { main, sub: day.toLocaleDateString(lang, opts) };
   }
 
-  /** The average over the (up to) 14 logged days before `date` that are loaded, or null. */
-  _usual(date, key) {
-    const before = [...this._days.values()]
-      .filter((x) => x.date < date && (x.feeds || x.sleep_min || x.diapers))
-      .sort((a, b) => (a.date < b.date ? 1 : -1))
-      .slice(0, USUAL_DAYS);
-    return before.length >= 3 ? before.reduce((t, x) => t + (x[key] ?? 0), 0) / before.length : null;
-  }
-
-  /** A total with a small bar against the usual day (marked at 2/3 of the track). */
-  _bar(value, usual, text, color, title) {
-    const fill = usual ? Math.min(value / usual / 1.5, 1) : 0;
-    const pctText = usual ? ` · ${Math.round((100 * value) / usual)}% of usual` : "";
-    return `<span class="barcell" title="${esc(title + pctText)}">
-      ${usual ? `<span class="track"><span class="fill" style="width:${(fill * 100).toFixed(1)}%;background:${color}"></span><span class="usual"></span></span>` : ""}
-      <span class="val">${text}</span></span>`;
-  }
-
   _row(d) {
     const isToday = d.date === today();
     const { main, sub } = this._label(d.date);
@@ -225,8 +206,9 @@ class RhythmTab extends JuniorTab {
     const lane = ([a, b]) => `y="${a}" height="${b - a}"`;
     let svg = `<rect x="0" y="0" width="${pct(ne)}" height="100%" class="nightbg"/>`;
     svg += `<rect x="${pct(ns)}" y="0" width="${width(ns, 1440)}" height="100%" class="nightbg"/>`;
-    svg += `<rect x="0" ${lane(LANE.sleep)} width="100%" rx="1" class="lanebg"/>`;
+    svg += `<rect x="0" ${lane(LANE.main)} width="100%" rx="1" class="lanebg"/>`;
     for (let h = 3; h < 24; h += 3) svg += `<line x1="${pct(h * 60)}" x2="${pct(h * 60)}" y1="0" y2="100%" class="tick${h % 6 ? "" : " major"}"/>`;
+    let sleeps = "", feeds = "";
     for (const sg of d.segments ?? []) {
       const tip = `${sg.kind === "sleep" ? "Sleep" : FEED_LABEL[sg.type] ?? "Feed"} ${clock(sg.start)}–${sg.active ? "now" : clock(sg.end)} (${hm(sg.end - sg.start)})${sg.amount_ml ? `, ${sg.amount_ml} mL` : ""}`;
       const end = sg.active && isToday ? Math.max(nowMin(), sg.start) : sg.end;
@@ -238,22 +220,28 @@ class RhythmTab extends JuniorTab {
           const mid = (cuts[i] + cuts[i + 1]) / 2;
           parts.push([cuts[i], cuts[i + 1], mid < ne || mid >= ns]);
         }
-        svg += `<g class="${sg.active ? "active" : ""}"><title>${esc(tip)}</title>${parts
-          .map(([a, b, night]) => `<rect x="${pct(a)}" ${lane(LANE.sleep)} width="${width(a, b)}" fill="${night ? C.night : C.sleep}"/>`)
+        sleeps += `<g class="${sg.active ? "active" : ""}"><title>${esc(tip)}</title>${parts
+          .map(([a, b, night]) => `<rect x="${pct(a)}" ${lane(LANE.main)} width="${width(a, b)}" fill="${night ? C.night : C.sleep}"/>`)
           .join("")}</g>`;
       } else {
-        const color = sg.type === "bottle" ? C.bottle : C.breast;
-        svg += `<svg x="${pct(sg.start)}" ${lane(LANE.feed)} width="${width(sg.start, end)}" overflow="visible">
-          <rect width="100%" height="100%" rx="1" fill="${color}"/><rect width="3" height="100%" rx="1" fill="${color}"/><title>${esc(tip)}</title></svg>`;
+        // Every feed in the bottle colour; a breast feed carries its side (L, R, B).
+        const letter = SIDE[sg.type];
+        feeds += `<svg x="${pct(sg.start)}" ${lane(LANE.main)} width="${width(sg.start, end)}" overflow="visible">
+          <rect width="100%" height="100%" rx="1" fill="${C.bottle}"/><rect width="${letter ? 11 : 4}" height="100%" rx="1" fill="${C.bottle}"/>
+          ${letter ? `<text x="5.5" y="${(LANE.main[1] - LANE.main[0]) / 2 + 4}" class="side">${letter}</text>` : ""}<title>${esc(tip)}</title></svg>`;
       }
     }
+    svg += sleeps + feeds; // feeds on top of sleep
     for (const e of d.events ?? []) {
       if (e.kind !== "diaper") continue;
       const tip = `Diaper ${clock(e.minute)}: ${[e.wet && "wet", e.pooped && "poopy"].filter(Boolean).join(" + ") || "dry"}`;
       const [a, b] = LANE.diaper;
-      svg += e.pooped
-        ? `<svg x="${pct(e.minute)}" y="${(a + b) / 2}" width="1" height="1" overflow="visible"><circle r="3.6" fill="${C.poopy}"/><title>${esc(tip)}</title></svg>`
-        : `<svg x="${pct(e.minute)}" y="${a}" width="1" height="1" overflow="visible"><rect x="-1.25" width="2.5" height="${b - a}" rx="0.5" fill="${C.wet}"/><title>${esc(tip)}</title></svg>`;
+      const rr = 4;
+      // A circle: wet, poopy, or both as half and half (wet left, poopy right).
+      const dot = e.wet && e.pooped
+        ? `<path d="M0,${-rr} A${rr},${rr} 0 0 0 0,${rr} Z" fill="${C.wet}"/><path d="M0,${-rr} A${rr},${rr} 0 0 1 0,${rr} Z" fill="${C.poopy}"/>`
+        : `<circle r="${rr}" fill="${e.pooped ? C.poopy : e.wet ? C.wet : "var(--secondary-text-color)"}"/>`;
+      svg += `<svg x="${pct(e.minute)}" y="${(a + b) / 2}" width="1" height="1" overflow="visible">${dot}<title>${esc(tip)}</title></svg>`;
     }
     if (isToday) {
       const x = pct(nowMin());
@@ -269,14 +257,12 @@ class RhythmTab extends JuniorTab {
     const monday = addDays(day, -((day.getDay() + 6) % 7));
     const f = { day: "numeric", month: "short" };
     const weekLabel = `Week ${isoWeek(day)} · ${monday.toLocaleDateString(this.ctx.lang, f)} – ${addDays(monday, 6).toLocaleDateString(this.ctx.lang, f)}`;
-    const milk = this._bar(d.milk_ml ?? 0, this._usual(d.date, "milk_ml"), `${Math.round(d.milk_ml ?? 0)}<small>mL</small>`, C.bottle, `Milk ${Math.round(d.milk_ml ?? 0)} mL`);
-    const sleep = this._bar(d.sleep_min ?? 0, this._usual(d.date, "sleep_min"), hmm(d.sleep_min), C.night, `Sleep ${hm(d.sleep_min ?? 0)}`);
     return `<div class="row grid-row${isToday ? " today" : ""}${weekTop ? " weektop" : ""}" data-week="${esc(weekLabel)}" data-date="${d.date}" role="link" tabindex="0" title="Open ${esc(main)} ${esc(sub)}">
       <div class="date"><b>${esc(main)}</b><span>${esc(sub)}</span></div>
       <svg class="strip" preserveAspectRatio="none">${svg}</svg>
       <div class="tot">
-        ${milk}
-        ${sleep}
+        <span title="Milk"><i style="background:${C.bottle}"></i>${d.milk_ml ? Math.round(d.milk_ml) : `<span class="zero">0</span>`}<small>mL</small></span>
+        <span title="Sleep"><i style="background:${C.night}"></i>${hmm(d.sleep_min)}</span>
         <span title="Feeds"><i style="background:${C.bottle}"></i>${n(d.feeds)}</span>
         <span title="Wet diapers"><i style="background:${C.wet}"></i>${n(d.wet)}</span>
         <span title="Poopy diapers"><i style="background:${C.poopy}"></i>${n(d.poopy)}</span>
@@ -353,12 +339,8 @@ const STYLE = `
   .hours span { position:absolute; transform:translateX(-50%); font-size:12px; color:var(--secondary-text-color); }
   .hours span.first { transform:none; }
   .hours span.last { transform:translateX(-100%); }
-  .tot { display:grid; grid-template-columns:96px 92px 40px 34px 40px; text-align:right; font-size:13px; font-variant-numeric:tabular-nums; }
-  .barcell { display:inline-flex; align-items:center; justify-content:flex-end; gap:6px; }
-  .barcell .val small { font-size:11px; color:var(--secondary-text-color); margin-left:1px; }
-  .track { position:relative; width:42px; height:6px; border-radius:1px; background:var(--secondary-background-color); overflow:hidden; flex:none; }
-  .track .fill { position:absolute; left:0; top:0; bottom:0; border-radius:1px; }
-  .track .usual { position:absolute; left:66.7%; top:-1px; bottom:-1px; width:1.5px; background:var(--primary-text-color); opacity:.5; }
+  .tot { display:grid; grid-template-columns:52px 48px 40px 34px 40px; text-align:right; font-size:13px; font-variant-numeric:tabular-nums; }
+  .side { font-size:10px; font-weight:700; fill:#fff; text-anchor:middle; pointer-events:none; }
   .tot > span { display:inline-flex; align-items:center; justify-content:flex-end; gap:4px; }
   .tot small { display:none; font-size:11px; color:var(--secondary-text-color); margin-left:-2px; }
   .tot i { width:8px; height:8px; border-radius:2px; display:none; flex:none; }
@@ -380,7 +362,7 @@ const STYLE = `
     border-radius:10px; font-style:normal; font-size:11px; font-weight:500; line-height:16px; color:#fff; background:#6fa8dc; }
   .notes .photos svg { width:12px; height:10px; fill:currentColor; }
   .notes .photos .lens { fill:#6fa8dc; }
-  .strip { width:100%; height:50px; display:block; overflow:visible; }
+  .strip { width:100%; height:44px; display:block; overflow:visible; }
   .lanebg { fill:var(--secondary-background-color); opacity:.6; }
   .tick { stroke:var(--divider-color); stroke-width:1; opacity:.55; }
   .tick.major { opacity:1; }
@@ -395,9 +377,7 @@ const STYLE = `
     .axis .date, .head-tot, .head-notes { display:none; }
     .row { grid-template-columns:auto minmax(0,1fr); padding:6px 2px; }
     .row .date { flex-direction:row; gap:6px; align-items:baseline; padding-left:2px; }
-    .row .strip { grid-column:1 / -1; grid-row:2; height:50px; }
-    .track { display:none; }
-    .tot { gap:9px; }
+    .row .strip { grid-column:1 / -1; grid-row:2; height:44px; }
     .row .tot { display:flex; justify-content:flex-end; gap:9px; font-size:12px; }
     .tot i { display:inline-block; }
     .tot small { display:inline; }
