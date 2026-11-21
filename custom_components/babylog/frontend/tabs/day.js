@@ -238,20 +238,22 @@ function legendHtml(today) {
 
 /**
  * Two rows, Sleep and Feeds, from local midnight: logged entries as solid bars
- * (diapers as markers under the rows), then on today the
+ * (diapers as circles above the rows, hours below), then on today the
  * predictions: a pale window and a mark at the likely time; a predicted sleep
  * is a lighter bar from its likely start to its likely end.
  */
 function timeline(d, lang, width = 760) {
-  const W = width, L = W < 500 ? 44 : 56, R = 10, T = 24, rowH = 30, gap = 8, markH = 20;
+  // Top to bottom: diaper circles, sleep, feeds, the hour labels.
+  const W = width, L = W < 500 ? 44 : 56, R = 10, rowH = 30, gap = 8;
+  const top = 2, dcy = top + 8, T = top + 20;
   const span = d.forecast ? Math.max(1440, (new Date(d.forecast.end) - new Date(d.forecast.start)) / 60000) : 1440;
-  const H = T + 2 * (rowH + gap) + markH;
   const x = (min) => L + (Math.min(Math.max(min, 0), span) / span) * (W - L - R);
   const origin = d.forecast ? new Date(d.forecast.start).getTime() : null;
   const m = (iso) => (new Date(iso).getTime() - origin) / 60000;
   // Sleep and feeds (notes and photos are in the log below).
   const rows = { sleep: T, feed: T + rowH + gap };
-  const mk = rows.feed + rowH + gap;
+  const end = rows.feed + rowH;
+  const H = end + 22;
   const nowMin = d.today ? (origin != null ? m(d.now) : null) : null;
   let svg = "";
 
@@ -263,15 +265,15 @@ function timeline(d, lang, width = 760) {
   for (let day = -1; day * 1440 < span; day++) {
     const a = day * 1440 + night[0], b = (day + 1) * 1440 + night[1];
     if (b <= 0 || a >= span) continue;
-    svg += `<rect x="${x(a)}" y="${T - 6}" width="${x(b) - x(a)}" height="${mk - T + 6}" class="nightbg"/>`;
+    svg += `<rect x="${x(a)}" y="${top}" width="${x(b) - x(a)}" height="${end - top}" class="nightbg"/>`;
   }
   // Hour grid.
   // Hour labels: as many as fit (about 44 px each).
   const step = [1, 2, 3, 4, 6, 8, 12].find((h) => ((W - L - R) / (span / 60)) * h >= 44) ?? 12;
   for (let h = 0; h * 60 <= span; h += 1) {
     const xx = x(h * 60);
-    svg += `<line x1="${xx}" x2="${xx}" y1="${T - 6}" y2="${mk}" class="grid ${h % 24 === 0 ? "midnight" : ""}"/>`;
-    if (h % step === 0) svg += `<text x="${xx}" y="${T - 10}" class="xlab">${pad(h % 24)}${h % 24 === 0 && h ? " +1" : ":00"}</text>`;
+    svg += `<line x1="${xx}" x2="${xx}" y1="${top}" y2="${end + 3}" class="grid ${h % 24 === 0 ? "midnight" : ""}"/>`;
+    if (h % step === 0) svg += `<text x="${xx}" y="${end + 17}" class="xlab">${pad(h % 24)}${h % 24 === 0 && h ? " +1" : ":00"}</text>`;
   }
   for (const [name, y] of [["Sleep", rows.sleep], ["Feeds", rows.feed]]) {
     svg += `<rect x="${L}" y="${y}" width="${W - L - R}" height="${rowH}" rx="1" class="rowbg"/>`;
@@ -295,7 +297,7 @@ function timeline(d, lang, width = 760) {
   }
   for (const e of d.day.events) {
     if (e.kind !== "diaper") continue;
-    const cx = x(e.minute), cy = mk + 8, r = 5;
+    const cx = x(e.minute), cy = dcy, r = 5;
     const tip = `Diaper ${clockOf(e.minute)}: ${[e.wet && "wet", e.pooped && "poopy"].filter(Boolean).join(" + ") || "dry"}`;
     const dot = e.wet && e.pooped
       ? `<path d="M${cx},${cy - r} A${r},${r} 0 0 0 ${cx},${cy + r} Z" fill="${C.wet}"/><path d="M${cx},${cy - r} A${r},${r} 0 0 1 ${cx},${cy + r} Z" fill="${C.poopy}"/>`
@@ -343,7 +345,7 @@ function timeline(d, lang, width = 760) {
       svg += `<rect x="${a}" y="${rows.sleep + 9}" width="${Math.max(x(span) - a, 3)}" height="${rowH - 18}" rx="1" fill="${C.sleep}" fill-opacity=".55"/>`;
     }
   }
-  if (nowMin != null) svg += `<line x1="${x(nowMin)}" x2="${x(nowMin)}" y1="${T - 6}" y2="${mk + 14}" class="now"/>`;
+  if (nowMin != null) svg += `<line x1="${x(nowMin)}" x2="${x(nowMin)}" y1="${top}" y2="${end + 3}" class="now"/>`;
   return `<svg viewBox="0 0 ${W} ${H}" class="chart" style="aspect-ratio:${W}/${H}">${svg}</svg>`;
 }
 
