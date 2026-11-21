@@ -369,8 +369,10 @@ const STYLE = `
     cursor:pointer; flex:none; }
   .icon:hover:not([disabled]) { background:var(--secondary-background-color); }
   .icon[disabled] { color:var(--disabled-text-color); cursor:default; }
+  /* A fixed width, so the week strip next to it doesn't move from day to day. */
   .datebtn { display:flex; align-items:center; gap:10px; border:0; background:none; color:inherit; font:inherit; cursor:pointer;
-    padding:4px 10px 4px 4px; border-radius:12px; text-align:left; min-width:0; }
+    padding:4px 10px 4px 4px; border-radius:12px; text-align:left; width:262px; flex:none; box-sizing:border-box; }
+  .dtext { flex:1; }
   .datebtn:hover, .datebtn.open { background:var(--secondary-background-color); }
   .datebtn .big { width:44px; height:44px; flex:none; border-radius:12px; display:flex; align-items:center; justify-content:center;
     font-size:21px; font-weight:600; background:var(--primary-color); color:var(--text-primary-color, white); }
@@ -426,7 +428,7 @@ const STYLE = `
     .side .tilewrap:last-child { grid-column:1 / -1; }
     .daybar { padding:4px; gap:2px; }
     .week, .daybar .grow { display:none; }
-    .datebtn { flex:1; gap:8px; }
+    .datebtn { flex:1; width:auto; min-width:0; gap:8px; }
     .datebtn .big { width:40px; height:40px; font-size:19px; }
     .dtext b { font-size:14px; }
     .picker { left:8px; right:8px; width:auto; }
