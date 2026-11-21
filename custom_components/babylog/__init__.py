@@ -44,18 +44,28 @@ type BabyLogConfigEntry = ConfigEntry[BabyLogStore]
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 
 
-def _versioned(name: str) -> str:
-    """URL with a content hash so browsers pick up new builds."""
-    digest = sha1((FRONTEND_DIR / name).read_bytes()).hexdigest()[:8]
-    return f"{STATIC_URL}/{name}?v={digest}"
+def _frontend_digest() -> str:
+    """Hash of every frontend file: the panel and its modules (tabs, common)
+    are served under it, so a new version never mixes with cached old ones."""
+    digest = sha1()
+    for path in sorted(FRONTEND_DIR.rglob("*.js")):
+        digest.update(path.relative_to(FRONTEND_DIR).as_posix().encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:10]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_register_services(hass)
     websocket_api.async_register(hass)
     hass.http.register_view(BabyLogBackupView())
+    digest = await hass.async_add_executor_job(_frontend_digest)
+    hass.data[f"{DOMAIN}_frontend"] = f"{STATIC_URL}/{digest}"
     await hass.http.async_register_static_paths(
-        [StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=False)]
+        [
+            # Versioned: safe to cache; relative imports stay in the same version.
+            StaticPathConfig(f"{STATIC_URL}/{digest}", str(FRONTEND_DIR), cache_headers=True),
+            StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=False),
+        ]
     )
     return True
 
@@ -89,7 +99,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyLogConfigEntry) -> b
     await async_setup_pairing(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    panel_url = await hass.async_add_executor_job(_versioned, "junior-panel.js")
+    panel_url = f"{hass.data[f'{DOMAIN}_frontend']}/junior-panel.js"
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL_PATH,
