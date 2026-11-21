@@ -7,8 +7,6 @@ Reads (each queries only the range it returns, in the executor):
                               predictions and the forecast from midnight to
                               now + 16 h
 - `babylog/days`              a page of days, newest first (Rhythm)
-- `babylog/calendar`          a page of months with the days that have a
-                              journal entry, newest first
 - `babylog/journal`           a page of journal entries, newest first
 - `babylog/statistics`        totals per day, week or month, oldest first
 
@@ -66,7 +64,6 @@ def async_register(hass: HomeAssistant) -> None:
         ws_babies,
         ws_day,
         ws_days,
-        ws_calendar,
         ws_journal,
         ws_statistics,
         ws_comment_add,
@@ -230,60 +227,9 @@ async def ws_days(hass: HomeAssistant, connection: websocket_api.ActiveConnectio
     connection.send_result(msg["id"], await _run(hass, read))
 
 
-def _month(value: str) -> date:
-    try:
-        return datetime.strptime(value, "%Y-%m").date()
-    except ValueError as err:
-        raise vol.Invalid("expected YYYY-MM") from err
-
-
 def _add_months(d: date, n: int) -> date:
     m = d.year * 12 + d.month - 1 + n
     return date(m // 12, m % 12 + 1, 1)
-
-
-@websocket_api.websocket_command(
-    {
-        vol.Required("type"): "babylog/calendar",
-        vol.Optional("baby_id"): cv.string,
-        vol.Optional("before"): _month,
-        vol.Optional("months", default=6): vol.All(vol.Coerce(int), vol.Range(min=1, max=24)),
-    }
-)
-@websocket_api.async_response
-async def ws_calendar(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Months before `before` (YYYY-MM, default: up to this month), newest first."""
-    if (found := _baby(connection, msg)) is None:
-        return
-    store, baby_id = found
-
-    def read() -> dict[str, Any]:
-        tz = _tz()
-        today = dt_util.now().date()
-        first = _first_day(store, baby_id, tz)
-        end = msg.get("before") or _add_months(today.replace(day=1), 1)
-        first_month = (first or today).replace(day=1)
-        start = max(_add_months(end, -msg["months"]), first_month)
-        if end <= start:
-            return {"months": [], "next": None, "first_day": first and first.isoformat(), "today": today.isoformat()}
-        journal: dict[str, set[str]] = {}
-        for r in store.comments(baby_id, before=_day_start(end, tz), since=_day_start(start, tz)):
-            local = r.started_at.astimezone(tz).date()
-            journal.setdefault(local.strftime("%Y-%m"), set()).add(local.isoformat())
-        months = []
-        month = _add_months(end, -1)
-        while month >= start:
-            key = month.strftime("%Y-%m")
-            months.append({"month": key, "journal_days": sorted(journal.get(key, ()))})
-            month = _add_months(month, -1)
-        return {
-            "months": months,
-            "next": start.strftime("%Y-%m") if start > first_month else None,
-            "first_day": first and first.isoformat(),
-            "today": today.isoformat(),
-        }
-
-    connection.send_result(msg["id"], await _run(hass, read))
 
 
 def _cursor(value: str) -> tuple[datetime, str]:

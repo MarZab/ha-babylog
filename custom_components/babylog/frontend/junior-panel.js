@@ -4,7 +4,7 @@
 //
 //   /junior                              babies (or the only baby's Day)
 //   /junior/<baby id>/day[/<YYYY-MM-DD>] Day (default today)
-//   /junior/<baby id>/rhythm | calendar | journal | statistics
+//   /junior/<baby id>/rhythm | journal | statistics
 //
 // Each tab is its own module, tabs/<name>.js, defining <junior-<name>-tab>
 // (a JuniorTab from common.js). The shell gives it `ctx` and calls refresh()
@@ -16,7 +16,6 @@ import { BASE_STYLE, esc, isoDate } from "./common.js";
 export const TABS = [
   { id: "day", label: "Day" },
   { id: "rhythm", label: "Rhythm" },
-  { id: "calendar", label: "Calendar" },
   { id: "journal", label: "Journal" },
   { id: "statistics", label: "Statistics" },
 ];

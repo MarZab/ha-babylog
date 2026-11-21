@@ -51,7 +51,7 @@ def main() -> None:
     from playwright.sync_api import sync_playwright
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("path", help="e.g. /junior or /junior/<baby id>/calendar")
+    parser.add_argument("path", help="e.g. /junior or /junior/<baby id>/statistics")
     parser.add_argument("out", help="PNG file")
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=900)

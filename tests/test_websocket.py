@@ -80,7 +80,7 @@ async def test_days_pages_back_to_the_first_day(ws) -> None:
     assert seen == [(DAY0 + timedelta(days=6 - i)).date().isoformat() for i in range(8)]  # 11-07 .. 10-31
 
 
-async def test_journal_calendar_and_comment_writes(hass: HomeAssistant, ws, entry: MockConfigEntry) -> None:
+async def test_journal_and_comment_writes(hass: HomeAssistant, ws, entry: MockConfigEntry) -> None:
     added = [await ws("babylog/comment/add", text=f"note {i}", at=(DAY0 + timedelta(days=i % 3, hours=10)).isoformat())
              for i in range(5)]
     assert all(a["id"].isupper() for a in added)
@@ -94,13 +94,6 @@ async def test_journal_calendar_and_comment_writes(hass: HomeAssistant, ws, entr
         if not (before := page["next"]):
             break
     assert sorted(seen) == sorted(a["id"] for a in added) and len(seen) == 5
-
-    cal = await ws("babylog/calendar", months=1)
-    assert cal["months"][0]["month"] == "2026-11"
-    assert cal["months"][0]["journal_days"] == ["2026-11-01", "2026-11-02", "2026-11-03"]
-    assert cal["next"] == "2026-11"  # October (first day 10-31) is next
-    older = await ws("babylog/calendar", before=cal["next"])
-    assert [m["month"] for m in older["months"]] == ["2026-10"] and older["next"] is None
 
     day = await ws("babylog/day", date="2026-11-01")
     assert sorted(e["text"] for e in day["journal"]) == ["note 0", "note 3"]  # same time: either order

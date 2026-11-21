@@ -40,7 +40,7 @@ class StatisticsTab extends JuniorTab {
   constructor() {
     super();
     this._data = null; // {period, buckets (oldest first), next, first_day}
-    this._offset = 0; // buckets hidden on the right (newest side)
+    this._fromRight = 0; // scroll distance from the newest end, kept across re-renders
     this._sel = null; // selected bucket start
     this._seq = 0;
     this._width = 0;
@@ -53,7 +53,7 @@ class StatisticsTab extends JuniorTab {
       const w = Math.round(this.clientWidth);
       if (w && Math.abs(w - this._width) > 8) {
         this._width = w;
-        if (this._data) this._ensure().then(() => this._render());
+        if (this._data) this._render();
       }
     });
   }
@@ -68,7 +68,7 @@ class StatisticsTab extends JuniorTab {
 
   load() {
     this._data = null;
-    this._offset = 0;
+    this._fromRight = 0;
     this._sel = null;
     this._error = null;
     this._render();
@@ -87,12 +87,15 @@ class StatisticsTab extends JuniorTab {
     return BY_ID[STATE.metrics[0]].unit;
   }
 
-  /** Buckets per page: about 30 px each at least. */
-  get _win() {
+  /** Width of one bucket in the chart (px). */
+  get _slot() {
+    return { day: 26, week: 44, month: 64 }[STATE.period];
+  }
+
+  /** Buckets that fill the visible chart about twice. */
+  get _fill() {
     const w = this._width || this.clientWidth || 1000;
-    if (STATE.period === "month") return 12;
-    if (STATE.period === "week") return w < 600 ? 13 : 26;
-    return w < 600 ? 14 : 31;
+    return Math.min(120, Math.max(24, Math.ceil((w * 2) / this._slot)));
   }
 
   // MARK: data
@@ -103,14 +106,15 @@ class StatisticsTab extends JuniorTab {
     this._loading = true;
     if (!keep) this._render();
     try {
-      const need = this._offset + this._win;
-      let data = await this.ctx.ws("babylog/statistics", { period, count: Math.min(120, Math.max(need, 31)) });
-      while (data.buckets.length < need && data.next) {
-        const more = await this.ctx.ws("babylog/statistics", { period, before: data.next, count: 120 });
-        data = { ...data, buckets: [...more.buckets, ...data.buckets], next: more.next };
-      }
+      const have = this._data?.period === period ? this._data.buckets.length : 0;
+      const data = await this.ctx.ws("babylog/statistics", { period, count: Math.min(120, Math.max(have, this._fill)) });
       if (seq !== this._seq) return;
-      this._data = data;
+      if (keep && this._data?.period === period) {
+        // Refresh: the newest buckets replace their old versions; older ones stay.
+        const first = data.buckets[0]?.start;
+        const older = this._data.buckets.filter((b) => !first || b.start < first);
+        this._data = { ...data, buckets: [...older, ...data.buckets], next: older.length ? this._data.next : data.next };
+      } else this._data = data;
       this._error = null;
     } catch (err) {
       if (seq !== this._seq) return;
@@ -120,45 +124,28 @@ class StatisticsTab extends JuniorTab {
     this._render();
   }
 
-  /** Load older buckets until the current page is filled (or the log starts). */
-  async _ensure() {
+  /** Scrolled near the oldest end: load the period before (the scroll position stays). */
+  async _older() {
     const d = this._data;
-    if (!d) return;
-    const need = this._offset + this._win;
-    if (d.buckets.length >= need || !d.next) return;
-    const seq = ++this._seq;
-    const period = STATE.period;
-    this._loading = true;
-    this._render();
+    if (!d?.next || this._loadingOlder) return;
+    this._loadingOlder = true;
+    const seq = this._seq;
     try {
-      let { buckets, next } = d;
-      while (buckets.length < need && next) {
-        const more = await this.ctx.ws("babylog/statistics", { period, before: next, count: Math.min(120, Math.max(this._win * 2, 31)) });
-        buckets = [...more.buckets, ...buckets];
-        next = more.next;
-      }
-      if (seq !== this._seq) return;
-      this._data = { ...d, buckets, next };
+      const more = await this.ctx.ws("babylog/statistics", { period: d.period, before: d.next, count: this._fill });
+      if (seq !== this._seq || this._data !== d) return;
+      this._data = { ...d, buckets: [...more.buckets, ...d.buckets], next: more.next };
     } catch (err) {
-      if (seq !== this._seq) return;
       this._error = err.message ?? String(err);
+    } finally {
+      this._loadingOlder = false;
     }
-    this._loading = false;
+    this._render();
   }
 
-  /** The buckets on the current page, oldest first. */
-  _page() {
-    const all = this._data?.buckets ?? [];
-    const end = Math.max(all.length - this._offset, 0);
-    return all.slice(Math.max(end - this._win, 0), end);
+  _all() {
+    return this._data?.buckets ?? [];
   }
 
-  _canOlder() {
-    const d = this._data;
-    return !!d && (d.buckets.length > this._offset + this._win || !!d.next);
-  }
-
-  /** A metric's parts in a bucket, as shown (per-day average or total); null when nothing is logged. */
   _values(b, m) {
     if (!b.logged_days) return null;
     const div = STATE.period !== "day" && STATE.mode === "avg" ? b.logged_days : 1;
@@ -185,17 +172,9 @@ class StatisticsTab extends JuniorTab {
         if (STATE.metrics.length > 1) STATE.metrics = STATE.metrics.filter((x) => x !== v);
       } else STATE.metrics = METRICS.filter((x) => x.id === v || STATE.metrics.includes(x.id)).map((x) => x.id);
       this._render();
-    } else if (act === "older" || act === "newer" || act === "latest") {
-      const step = Math.max(this._win - 1, 1);
-      if (act === "older") this._offset += step;
-      else if (act === "newer") this._offset = Math.max(this._offset - step, 0);
-      else this._offset = 0;
-      this._sel = null;
-      this._ensure().then(() => {
-        const all = this._data?.buckets.length ?? 0;
-        this._offset = Math.min(this._offset, Math.max(all - this._win, 0));
-        this._render();
-      });
+    } else if (act === "latest") {
+      const sc = this.shadowRoot.querySelector(".scroller");
+      if (sc) sc.scrollTo({ left: sc.scrollWidth, behavior: "smooth" });
     } else if (act === "day") {
       this.ctx.open("day", v);
     }
@@ -203,8 +182,7 @@ class StatisticsTab extends JuniorTab {
 
   _select(start) {
     this._sel = start;
-    const page = this._page();
-    const b = page.find((x) => x.start === start);
+    const b = this._all().find((x) => x.start === start);
     if (!b) return;
     this.shadowRoot.querySelectorAll(".sel").forEach((e) => e.classList.toggle("on", e.dataset.b === start));
     const det = this.shadowRoot.getElementById("detail");
@@ -263,7 +241,7 @@ class StatisticsTab extends JuniorTab {
     if (!this.ctx) return;
     const daily = STATE.period === "day";
     const unit = this._unit;
-    const page = this._page();
+    const all = this._all();
     const chips = METRICS.map((m, i) => {
       const on = STATE.metrics.includes(m.id);
       const sep = i && METRICS[i - 1].unit !== m.unit ? " gap" : "";
@@ -283,13 +261,14 @@ class StatisticsTab extends JuniorTab {
     let body;
     if (this._error) body = `<div class="empty">Couldn't load: ${esc(this._error)}</div>`;
     else if (!this._data) body = `<div class="empty"><span class="spinner"></span></div>`;
-    else if (!page.length) body = `<div class="empty">Nothing logged yet.</div>`;
+    else if (!all.length) body = `<div class="empty">Nothing logged yet.</div>`;
     else {
-      if (!page.some((b) => b.start === this._sel)) this._sel = page[page.length - 1].start;
-      body = `${this._chart(page)}<div id="detail" class="detail">${this._detail(page.find((b) => b.start === this._sel))}</div>`;
+      if (!all.some((b) => b.start === this._sel)) this._sel = all[all.length - 1].start;
+      body = `${this._chart(all)}
+        <div class="range"><span class="plabel" id="range"></span><button class="btn" data-act="latest" id="latest" hidden>Latest ›</button></div>
+        <div id="detail" class="detail">${this._detail(all.find((b) => b.start === this._sel))}</div>`;
     }
 
-    const older = this._canOlder();
     this.shadowRoot.innerHTML = `<style>${BASE_STYLE}${STYLE}</style>
       <ha-card>
         <div class="bar">
@@ -300,16 +279,37 @@ class StatisticsTab extends JuniorTab {
         <div class="head sub">
           <div class="what">${esc(what)}${unitLabel ? ` · ${esc(unitLabel)}` : ""}</div>
           ${this._loading ? `<span class="spinner"></span>` : ""}
-          ${this._legend(page)}
+          ${this._legend(all)}
         </div>
         ${body}
-        <div class="pager">
-          <button class="btn" data-act="older" ${older ? "" : "disabled"}>‹ Older</button>
-          <span class="plabel">${esc(this._pageLabel(page))}</span>
-          <button class="btn" data-act="newer" ${this._offset ? "" : "disabled"}>Newer ›</button>
-          ${this._offset ? `<button class="btn" data-act="latest">Latest</button>` : ""}
-        </div>
       </ha-card>`;
+    const sc = this.shadowRoot.querySelector(".scroller");
+    if (sc) {
+      // Keep the distance from the newest end (0: newest visible). Set again
+      // after layout settles; only the user's scrolling changes the kept value.
+      const place = () => (sc.scrollLeft = sc.scrollWidth - sc.clientWidth - this._fromRight);
+      place();
+      requestAnimationFrame(() => {
+        place();
+        sc.addEventListener("scroll", () => this._scrolled(sc, true), { passive: true });
+        this._scrolled(sc, false);
+      });
+    }
+  }
+
+  /** Keep the position, label the visible range, and load older periods near the left end. */
+  _scrolled(sc, byUser) {
+    if (!sc.isConnected || !sc.clientWidth) return;
+    if (byUser) this._fromRight = Math.max(0, sc.scrollWidth - sc.scrollLeft - sc.clientWidth);
+    const all = this._all();
+    const pad = Number(sc.dataset.pad || 0);
+    const first = Math.max(0, Math.floor((sc.scrollLeft - pad) / this._slot));
+    const last = Math.min(all.length - 1, Math.floor((sc.scrollLeft + sc.clientWidth - pad) / this._slot) - 1);
+    const label = this.shadowRoot.getElementById("range");
+    if (label) label.textContent = this._pageLabel(all.slice(first, Math.max(last, first) + 1));
+    const latest = this.shadowRoot.getElementById("latest");
+    if (latest) latest.hidden = this._fromRight < this._slot / 2;
+    if (sc.scrollLeft < this._slot * 6 && this._data?.next) this._older();
   }
 
   _legend(page) {
@@ -323,14 +323,18 @@ class StatisticsTab extends JuniorTab {
   _chart(page) {
     const unit = this._unit;
     const metrics = STATE.metrics.map((id) => BY_ID[id]);
-    const W = Math.max(this._width || this.clientWidth || 600, 300) - 32; // card padding
-    const H = W < 500 ? 220 : 260;
-    const L = 44, R = 4, T = 10, B = 24;
-    const plotW = W - L - R, plotH = H - T - B;
+    const view = Math.max(this._width || this.clientWidth || 600, 300) - 32; // card padding
+    const H = view < 500 ? 220 : 260;
+    const L = 44, T = 10, B = 24;
+    const plotH = H - T - B;
+    const slot = this._slot;
+    const viewW = view - L;
+    const pad = Math.max(0, viewW - slot * page.length); // few buckets: keep the newest on the right
+    const W = pad + slot * page.length;
     const rows = page.map((b) => metrics.map((m) => this._values(b, m)));
     const totals = rows.flatMap((r) => r.map((parts) => (parts ? parts.reduce((s, p) => s + p.value, 0) : 0)));
     let max = Math.max(...totals, 0);
-    // Averages over the complete periods on the page (one metric only).
+    // Average over the complete periods loaded (one metric only).
     let avg = null;
     if (metrics.length === 1) {
       const full = rows.filter((r, i) => r[0] && !isPartial(page[i])).map((r) => r[0].reduce((s, p) => s + p.value, 0));
@@ -339,26 +343,28 @@ class StatisticsTab extends JuniorTab {
     if (unit === "time") max = Math.ceil(Math.max(max, 60) / 120) * 120; // whole 2 h steps
     else max = niceMax(unit === "count" ? Math.max(max, 4) : max);
     const y = (v) => T + plotH - (v / max) * plotH;
-    const slot = plotW / page.length;
     const gw = Math.min(slot * 0.74, 22 * metrics.length + 10);
     const bw = gw / metrics.length;
     const every = Math.max(1, Math.ceil(46 / slot));
+    const ticks = unit === "time" ? Math.min(max / 120, 6) : [4, 5, 3, 2, 6].find((t) => Number.isInteger(max / t)) ?? 4;
 
+    // The y axis stays put; the bars scroll.
+    let axis = "";
+    for (let k = 0; k <= ticks; k++) {
+      const v = (max / ticks) * k;
+      axis += `<text x="${L - 6}" y="${y(v) + 4}" class="ylab">${esc(this._fmt(v, unit, true))}</text>`;
+    }
     let svg = `<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
       <line x1="0" y1="0" x2="0" y2="6" class="hatchline"/></pattern></defs>`;
     page.forEach((b, i) => {
-      const x0 = L + slot * i;
-      svg += `<rect x="${x0}" y="${T}" width="${slot}" height="${plotH}" class="sel${b.start === this._sel ? " on" : ""}" data-b="${b.start}"/>`;
+      svg += `<rect x="${pad + slot * i}" y="${T}" width="${slot}" height="${plotH}" class="sel${b.start === this._sel ? " on" : ""}" data-b="${b.start}"/>`;
     });
-    // Tick steps that read well: whole 2 h for time, round numbers otherwise.
-    const ticks = unit === "time" ? Math.min(max / 120, 6) : [4, 5, 3, 2, 6].find((t) => Number.isInteger(max / t)) ?? 4;
     for (let k = 0; k <= ticks; k++) {
-      const v = (max / ticks) * k, yy = y(v);
-      svg += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" class="grid"/>`;
-      svg += `<text x="${L - 6}" y="${yy + 4}" class="ylab">${esc(this._fmt(v, unit, true))}</text>`;
+      const yy = y((max / ticks) * k);
+      svg += `<line x1="0" x2="${W}" y1="${yy}" y2="${yy}" class="grid"/>`;
     }
     page.forEach((b, i) => {
-      const x0 = L + slot * i + (slot - gw) / 2;
+      const x0 = pad + slot * i + (slot - gw) / 2;
       const part = isPartial(b);
       rows[i].forEach((parts, j) => {
         if (!parts) return;
@@ -375,20 +381,25 @@ class StatisticsTab extends JuniorTab {
           acc += p.value;
         });
       });
-      if (i % every === 0 || (STATE.period === "day" && every > 1 && parseDate(b.start).getDate() === 1 && i % every > every / 2)) {
-        svg += `<text x="${L + slot * i + slot / 2}" y="${H - 7}" class="xlab">${esc(this._xlabel(b, i))}</text>`;
+      const firstOfMonth = STATE.period === "day" && parseDate(b.start).getDate() === 1;
+      if (i % every === 0 || firstOfMonth) {
+        svg += `<text x="${pad + slot * i + slot / 2}" y="${H - 7}" class="xlab">${esc(this._xlabel(b, i))}</text>`;
       }
     });
     if (avg) {
-      svg += `<line x1="${L}" x2="${W - R}" y1="${y(avg)}" y2="${y(avg)}" class="avg"/>`;
-      svg += `<text x="${W - R}" y="${y(avg) - 5}" class="avglab">avg ${esc(this._fmt(avg, unit))}</text>`;
+      svg += `<line x1="0" x2="${W}" y1="${y(avg)}" y2="${y(avg)}" class="avg"/>`;
+      axis += `<text x="${L - 6}" y="${y(avg) - 5}" class="avglab">avg</text>`;
+      svg += `<title>avg ${esc(this._fmt(avg, unit))}</title>`;
     }
     // Hit areas on top, one per bucket (hover with a mouse, tap on a phone).
     page.forEach((b, i) => {
       const tip = `${this._range(b)}${isPartial(b) ? ` (${this._partialNote(b)})` : ""}`;
-      svg += `<rect x="${L + slot * i}" y="${T}" width="${slot}" height="${plotH + B}" class="hit" data-b="${b.start}"><title>${esc(tip)}</title></rect>`;
+      svg += `<rect x="${pad + slot * i}" y="${T}" width="${slot}" height="${plotH + B}" class="hit" data-b="${b.start}"><title>${esc(tip)}</title></rect>`;
     });
-    return `<svg viewBox="0 0 ${W} ${H}" class="chart" style="aspect-ratio:${W}/${H}">${svg}</svg>`;
+    return `<div class="plot" style="height:${H}px">
+      <svg class="yaxis" width="${L}" height="${H}">${axis}</svg>
+      <div class="scroller" data-pad="${pad}"><svg width="${W}" height="${H}">${svg}</svg></div>
+    </div>`;
   }
 
   _detail(b) {
@@ -473,12 +484,15 @@ const STYLE = `
   .dn { font-size:18px; font-weight:500; margin-top:2px; }
   .dv.on .dn { color:var(--primary-text-color); }
   .ds { color:var(--secondary-text-color); font-size:12px; margin-top:1px; }
-  .pager { display:flex; align-items:center; justify-content:center; gap:8px; flex-wrap:wrap; margin-top:12px; }
-  .plabel { font-size:13px; color:var(--secondary-text-color); min-width:150px; text-align:center; }
+  .plot { display:flex; }
+  .yaxis { flex:none; overflow:visible; }
+  .scroller { flex:1; min-width:0; overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain; scrollbar-width:thin; }
+  .scroller svg { display:block; }
+  .range { display:flex; align-items:center; justify-content:center; gap:8px; margin-top:8px; min-height:30px; }
+  .plabel { font-size:13px; color:var(--secondary-text-color); text-align:center; }
   @media (max-width: 480px) {
     ha-card { padding:12px; }
     .dgrid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
-    .plabel { order:-1; flex-basis:100%; }
   }
 `;
 

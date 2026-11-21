@@ -16,7 +16,7 @@ statistics and a 16-hour prediction, and a dashboard card.
 - **Predictions** of the next nap, bedtime, wake-up and feed as time windows,
   learned from the last days of logs.
 - **Junior panel** in the sidebar: the day with its forecast and journal, the
-  whole rhythm history, a calendar, the journal and statistics.
+  whole rhythm history, the journal and statistics.
 - **Stored in SQLite** (`/config/babylog/babylog.db`), included in Home
   Assistant backups; nothing is ever deleted (soft deletes with full version
   history). Import and export in the app's backup format.
@@ -127,8 +127,6 @@ work. It updates by itself when the app syncs.
 - **Rhythm**: every day, newest first: a 24-hour strip of sleep, feeds and
   diapers with the day's totals; scroll down for older days, click a day to
   open it.
-- **Calendar**: months, newest first; days with a journal entry are marked;
-  click a day to open it.
 - **Journal**: every journal entry, newest first, with edit and delete.
 - **Statistics**: one chart per day, week or month (per day on average, or
   totals) for milk, feeds, sleep, wet, poopy and diapers; partial periods are
