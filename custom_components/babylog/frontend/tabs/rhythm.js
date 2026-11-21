@@ -1,7 +1,7 @@
 // Rhythm tab: one row per day, newest first, in weeks. Each row is a 24 h strip:
 // sleep (night sleep darker than naps) and feeds in one lane at the same height
-// (feeds on top; breast feeds marked L, R or B), diapers as circles below (wet,
-// poopy, or half and half), with the day's totals and journal. Scrolling down loads older days (`babylog/days` pages) until
+// (feeds on top; breast feeds marked L, R or B), diapers as circles above it
+// (wet, poopy, or half and half), with the day's totals and journal. Scrolling down loads older days (`babylog/days` pages) until
 // the start of the log; clicking a row opens that day's Day tab.
 //
 // The strips use percentage coordinates (not a scaled viewBox) so they keep a
@@ -23,8 +23,9 @@ const toMin = (t) => {
 // Now, in Home Assistant's time zone.
 const nowMin = nowMinutes;
 
-// Strip lanes (px from the top of a 44 px strip): sleep and feeds share one.
-const LANE = { main: [3, 31], diaper: [35, 44] };
+// Strip lanes (px from the top of a 44 px strip): diapers on top, then sleep
+// and feeds sharing one.
+const LANE = { diaper: [0, 9], main: [13, 41] };
 const SIDE = { left: "L", right: "R", breast: "B" };
 
 /** ISO week number of a date. */
