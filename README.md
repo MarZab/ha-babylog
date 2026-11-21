@@ -15,8 +15,8 @@ statistics and a 16-hour prediction, and a dashboard card.
   with a usual day.
 - **Predictions** of the next nap, bedtime, wake-up and feed as time windows,
   learned from the last days of logs.
-- **Junior panel** in the sidebar: day / week / month statistics, a 24-hour
-  rhythm chart per day and a Gantt chart of the last 4 and next 16 hours.
+- **Junior panel** in the sidebar: the day with its forecast and journal, the
+  whole rhythm history, a calendar, the journal and statistics.
 - **Stored in SQLite** (`/config/babylog/babylog.db`), included in Home
   Assistant backups; nothing is ever deleted (soft deletes with full version
   history). Import and export in the app's backup format.
@@ -112,18 +112,31 @@ recorder:
 
 ## Junior panel
 
-A **Junior** entry in the sidebar, with statistics computed from the stored
-records, so it reaches back as far as the app's logs do:
+A **Junior** entry in the sidebar. With several babies it opens on a list of
+them; with one it goes straight to that baby. Baby, tab and day are in the
+URL (`/junior/<baby id>/<tab>[/<YYYY-MM-DD>]`), so links, reloads and Back
+work. It updates by itself when the app syncs.
 
-- Day / Week / Month with ‹ › and Today (opens on today).
-- Tiles for milk, feeds, sleep and diapers. In Day view milk and sleep fill up
-  to their percentage of a usual day.
-- **Forecast** (today only): a Gantt chart from 4 hours ago to 16 hours ahead.
-  The first row is what was logged so far; below it the predicted naps,
-  bedtime, wake-up and feeds; bars are the windows, marks the most likely times.
-- **Rhythm**: a 24-hour timeline per day with sleeps, feeds, diapers and notes.
-- Milk and diaper bars (per hour in Day view, per day otherwise) and sleep per
-  day (night vs naps) for longer ranges.
+- **Day**: Milk (feeds, mL), Sleep (total, night and naps) and Diapers (wet,
+  poopy) for the day, milk and sleep with their % of a usual day (the last 14
+  days); on today also the next feed and sleep. Next to them the day's
+  timeline from midnight, one row for sleep and one for feeds, with what was
+  logged and, on today, the predictions until 16 hours from now (the next
+  window pale, later predictions as their likely times). Below it the day's
+  journal: add, edit and delete entries.
+- **Rhythm**: every day, newest first: a 24-hour strip of sleep, feeds and
+  diapers with the day's totals; scroll down for older days, click a day to
+  open it.
+- **Calendar**: months, newest first; days with a journal entry are marked;
+  click a day to open it.
+- **Journal**: every journal entry, newest first, with edit and delete.
+- **Statistics**: one chart per day, week or month (per day on average, or
+  totals) for milk, feeds, sleep, wet, poopy and diapers; partial periods are
+  marked.
+
+Journal entries are the app's notes (comments): what you add, edit or delete
+in the panel reaches the app on its next sync (as a new version; nothing is
+lost). Times you type are Home Assistant's local time.
 
 ## Predictions
 
