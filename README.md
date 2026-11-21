@@ -114,8 +114,8 @@ recorder:
 
 A **Junior** entry in the sidebar. With several babies it opens on a list of
 them; with one it goes straight to that baby. Baby, tab and day are in the
-URL (`/junior/<baby id>/<tab>[/<YYYY-MM-DD>]`), so links, reloads and Back
-work. It updates by itself when the app syncs.
+URL (`/junior/<baby>/<tab>[/<YYYY-MM-DD>]`, `<baby>` a slug of the name such as
+`leon`), so links, reloads and Back work. It updates by itself when the app syncs.
 
 - **Day**: Milk (feeds, mL), Sleep (total, night and naps) and Diapers (wet,
   poopy) for the day, milk and sleep with their % of a usual day (the last 14

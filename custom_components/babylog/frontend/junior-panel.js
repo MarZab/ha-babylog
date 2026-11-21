@@ -3,8 +3,11 @@
 // baby, tab and day in the URL:
 //
 //   /junior                              babies (or the only baby's Day)
-//   /junior/<baby id>/day[/<YYYY-MM-DD>] Day (default today)
-//   /junior/<baby id>/rhythm | journal | statistics
+//   /junior/<baby>/day[/<YYYY-MM-DD>]    Day (default today)
+//   /junior/<baby>/rhythm | journal | statistics
+//
+// <baby> is a slug of the baby's name ("leon"; "-2" for a second baby of the
+// same name); a link with the baby's id still works and is replaced by the slug.
 //
 // Each tab is its own module, tabs/<name>.js, defining <junior-<name>-tab>
 // (a JuniorTab from common.js). The shell gives it `ctx` and calls refresh()
@@ -20,6 +23,27 @@ export const TABS = [
   { id: "statistics", label: "Statistics" },
 ];
 const TAB_IDS = new Set(TABS.map((t) => t.id));
+
+/** "Léon Novak" -> "leon-novak". */
+const slugify = (name) =>
+  String(name ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+/** A unique slug per baby (in the order the babies come). */
+function withSlugs(babies) {
+  const used = new Set();
+  return babies.map((b) => {
+    const base = slugify(b.name) || "baby";
+    let slug = base;
+    for (let n = 2; used.has(slug); n++) slug = `${base}-${n}`;
+    used.add(slug);
+    return { ...b, slug };
+  });
+}
 
 class JuniorPanel extends HTMLElement {
   constructor() {
@@ -76,11 +100,18 @@ class JuniorPanel extends HTMLElement {
     return this._route?.prefix ?? `/${this._panel?.url_path ?? "junior"}`;
   }
 
-  /** {babyId, tab, date} from the URL; missing parts are null. */
+  /** {key (the baby's slug or id), baby, babyId, tab, date} from the URL; missing parts are null. */
   _parse() {
     const parts = (this._route?.path ?? "").split("/").filter(Boolean).map(decodeURIComponent);
-    const [babyId = null, tab = null, date = null] = parts;
-    return { babyId, tab: TAB_IDS.has(tab) ? tab : null, date: /^\d{4}-\d{2}-\d{2}$/.test(date ?? "") ? date : null };
+    const [key = null, tab = null, date = null] = parts;
+    const baby = (key && this._babies?.find((b) => b.slug === key || b.id === key)) || null;
+    return {
+      key,
+      baby,
+      babyId: baby?.id ?? null,
+      tab: TAB_IDS.has(tab) ? tab : null,
+      date: /^\d{4}-\d{2}-\d{2}$/.test(date ?? "") ? date : null,
+    };
   }
 
   /** Go to a panel path ("" = babies, "<baby>/<tab>[/<date>]"); `replace` keeps the history entry. */
@@ -91,8 +122,9 @@ class JuniorPanel extends HTMLElement {
     window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace } }));
   }
 
-  _path(babyId, tab, date = null) {
-    return [babyId, tab, date].filter(Boolean).map(encodeURIComponent).join("/");
+  /** A panel path for a baby (by its slug). */
+  _path(baby, tab, date = null) {
+    return [baby?.slug, tab, date].filter(Boolean).map(encodeURIComponent).join("/");
   }
 
   // MARK: data
@@ -103,7 +135,7 @@ class JuniorPanel extends HTMLElement {
 
   async _loadBabies() {
     try {
-      this._babies = (await this.ws("babylog/babies")).babies;
+      this._babies = withSlugs((await this.ws("babylog/babies")).babies);
       this._error = null;
     } catch (err) {
       this._error = err.message ?? String(err);
@@ -119,8 +151,7 @@ class JuniorPanel extends HTMLElement {
 
   /** What a tab gets: the baby, the day, the API and navigation. */
   _ctx() {
-    const { babyId, date } = this._parse();
-    const baby = this._babies?.find((b) => b.id === babyId) ?? null;
+    const { baby, babyId, date } = this._parse();
     return {
       hass: this._hass,
       lang: this._hass?.locale?.language ?? navigator.language,
@@ -130,7 +161,7 @@ class JuniorPanel extends HTMLElement {
       date: date ?? today(),
       ws: (type, data = {}) => this.ws(type, { baby_id: babyId, ...data }),
       /** Open a tab of this baby, e.g. open("day", "2026-11-03"). */
-      open: (tab, day = null) => this.navigate(this._path(babyId, tab, day)),
+      open: (tab, day = null) => this.navigate(this._path(baby, tab, day)),
       narrow: !!this._narrow,
     };
   }
@@ -158,33 +189,32 @@ class JuniorPanel extends HTMLElement {
 
   _render() {
     if (!this._route) return;
-    const { babyId, tab } = this._parse();
+    const { key, baby, babyId, tab, date } = this._parse();
     const babies = this._babies;
 
     // Babies are known: pick the route.
-    if (babies && !babyId && babies.length === 1) return this.navigate(this._path(babies[0].id, "day"), true);
-    if (babies && babyId && !tab) return this.navigate(this._path(babyId, "day"), true);
+    if (babies && babies.length === 1 && (!key || !baby)) return this.navigate(this._path(babies[0], tab ?? "day", date), true);
+    if (baby && (!tab || key !== baby.slug)) return this.navigate(this._path(baby, tab ?? "day", date), true);
 
-    const baby = babies?.find((b) => b.id === babyId);
     const title = baby ? baby.name : "Junior";
     const back = baby && babies.length > 1 ? `<a href="${this._base}" data-nav="" class="back" title="All babies">‹</a>` : "";
     let body;
     if (this._error) body = `<ha-card class="msg">Couldn't load: ${esc(this._error)}</ha-card>`;
     else if (!babies) body = `<ha-card class="msg">Loading…</ha-card>`;
     else if (!babies.length) body = `<ha-card class="msg">No babies yet: sync from the Junior app first.</ha-card>`;
-    else if (!babyId) body = this._babyList(babies);
+    else if (!key) body = this._babyList(babies);
     else if (!baby) body = `<ha-card class="msg">Unknown baby. <a href="${this._base}" data-nav="">All babies</a></ha-card>`;
     else body = `<div id="tab"></div>`;
 
     const tabs = baby
       ? `<nav class="tabs">${TABS.map(
           (t) =>
-            `<a href="${this._base}/${this._path(babyId, t.id)}" data-nav="${this._path(babyId, t.id)}" class="${t.id === tab ? "on" : ""}">${t.label}</a>`,
+            `<a href="${this._base}/${this._path(baby, t.id)}" data-nav="${this._path(baby, t.id)}" class="${t.id === tab ? "on" : ""}">${t.label}</a>`,
         ).join("")}</nav>`
       : "";
-    const key = `${this._error}|${!!babies}|${babies?.length}|${babyId}|${tab}|${baby?.name}`;
-    if (key !== this._key) {
-      this._key = key;
+    const sig = `${this._error}|${!!babies}|${babies?.length}|${babyId}|${tab}|${baby?.name}`;
+    if (sig !== this._key) {
+      this._key = sig;
       this.shadowRoot.innerHTML = `
         <style>${BASE_STYLE}${STYLE}</style>
         <div class="toolbar">
@@ -223,7 +253,7 @@ class JuniorPanel extends HTMLElement {
     const since = (d) => (d ? `Logged since ${new Date(`${d}T12:00`).toLocaleDateString(lang, { day: "numeric", month: "long", year: "numeric" })}` : "Nothing logged yet");
     return `<div class="babies">${babies
       .map(
-        (b) => `<a class="baby" href="${this._base}/${this._path(b.id, "day")}" data-nav="${this._path(b.id, "day")}">
+        (b) => `<a class="baby" href="${this._base}/${this._path(b, "day")}" data-nav="${this._path(b, "day")}">
           <ha-card><div class="bname">${esc(b.name)}</div><div class="bsub">${esc(since(b.first_day))}</div></ha-card></a>`,
       )
       .join("")}</div>`;
