@@ -160,7 +160,7 @@ class DayTab extends JuniorTab {
         <div class="side">${this._tiles(d)}</div>
         <div class="main">
           <ha-card>
-            <div class="head"><h2>${d.today ? "Today and next" : "Timeline"}</h2>${legendHtml(d.today)}</div>
+            <div class="head"><h2>${d.today ? "Today" : "Timeline"}</h2>${legendHtml(d.today)}</div>
             ${timeline(d, lang, this._chartWidth())}
             ${d.today ? upcoming(d, lang) : ""}
           </ha-card>
