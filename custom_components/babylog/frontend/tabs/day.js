@@ -20,9 +20,15 @@ class DayTab extends JuniorTab {
     this._journalEl = document.createElement("junior-journal");
     this.shadowRoot.addEventListener("journal-changed", () => this.load());
     this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
-    this.shadowRoot.addEventListener("change", (ev) => {
-      if (ev.target.id === "pick" && ev.target.value) this.ctx.open("day", ev.target.value);
-    });
+    // Escape closes the picker wherever the focus is.
+    this._onKey = (ev) => {
+      if (ev.key === "Escape" && this._picker) {
+        this._picker = null;
+        this._render();
+      }
+    };
+    this._picker = null; // the month shown in the date picker ("YYYY-MM-01"), or null when closed
+    this._firstDay = null; // where the log starts (greys out earlier days)
   }
 
   async load() {
@@ -47,12 +53,96 @@ class DayTab extends JuniorTab {
 
   _onClick(ev) {
     const el = ev.target.closest("[data-action]");
-    if (!el) return;
-    const { action } = el.dataset;
+    // A click outside the open picker closes it.
+    if (this._picker && !ev.target.closest(".picker, [data-action=picker]")) {
+      this._picker = null;
+      this._render();
+    }
+    if (!el || el.disabled) return;
+    const { action, date } = el.dataset;
     const day = parseDate(this.ctx.date);
-    if (action === "prev") this.ctx.open("day", isoDate(addDays(day, -1)));
-    else if (action === "next") this.ctx.open("day", isoDate(addDays(day, 1)));
-    else if (action === "today") this.ctx.open("day", today());
+    const go = (iso) => {
+      this._picker = null;
+      this.ctx.open("day", iso);
+    };
+    if (action === "prev") go(isoDate(addDays(day, -1)));
+    else if (action === "next") go(isoDate(addDays(day, 1)));
+    else if (action === "today") go(today());
+    else if (action === "go") go(date);
+    else if (action === "picker") {
+      this._picker = this._picker ? null : `${this.ctx.date.slice(0, 7)}-01`;
+      this._render();
+    } else if (action === "month") {
+      const m = parseDate(this._picker);
+      this._picker = isoDate(new Date(m.getFullYear(), m.getMonth() + Number(el.dataset.step), 1));
+      this._render();
+    }
+  }
+
+  /** Can this day be opened (between the first logged day and today)? */
+  _open(iso) {
+    return iso <= today() && (!this._firstDay || iso >= this._firstDay);
+  }
+
+  /** The date button, previous / next, the week around the day, Today; and the picker when open. */
+  _dayBar() {
+    const lang = this.ctx.lang;
+    const sel = this.ctx.date;
+    const day = parseDate(sel);
+    const now = today();
+    const weekday = day.toLocaleDateString(lang, { weekday: "long" });
+    const month = day.toLocaleDateString(lang, { month: "long", year: "numeric" });
+    const rel = sel === now ? "Today" : sel === isoDate(addDays(parseDate(now), -1)) ? "Yesterday" : "";
+    const monday = addDays(day, -((day.getDay() + 6) % 7));
+    const week = Array.from({ length: 7 }, (_, i) => {
+      const d = addDays(monday, i), iso = isoDate(d);
+      const cls = `wd${iso === sel ? " on" : ""}${iso === now ? " now" : ""}`;
+      return `<button class="${cls}" data-action="go" data-date="${iso}" ${this._open(iso) ? "" : "disabled"} title="${esc(d.toLocaleDateString(lang, { weekday: "long", day: "numeric", month: "long" }))}">
+        <small>${esc(d.toLocaleDateString(lang, { weekday: "narrow" }))}</small><b>${d.getDate()}</b></button>`;
+    }).join("");
+    return `<div class="daybar">
+      <button class="icon" data-action="prev" title="Previous day" ${this._open(isoDate(addDays(day, -1))) ? "" : "disabled"}>‹</button>
+      <button class="datebtn${this._picker ? " open" : ""}" data-action="picker" aria-haspopup="dialog" aria-expanded="${!!this._picker}" title="Pick a day">
+        <span class="big">${day.getDate()}</span>
+        <span class="dtext"><b>${esc(rel ? `${rel} · ${weekday}` : weekday)}</b><small>${esc(month)}</small></span>
+        <span class="caret">▾</span>
+      </button>
+      <button class="icon" data-action="next" title="Next day" ${sel < now ? "" : "disabled"}>›</button>
+      <div class="week">${week}</div>
+      <span class="grow"></span>
+      ${this._loading ? `<span class="spinner"></span>` : ""}
+      <button class="btn" data-action="today" ${sel === now ? "disabled" : ""}>Today</button>
+      ${this._picker ? this._pickerHtml() : ""}
+    </div>`;
+  }
+
+  _pickerHtml() {
+    const lang = this.ctx.lang;
+    const m = parseDate(this._picker);
+    const first = new Date(m.getFullYear(), m.getMonth(), 1);
+    const days = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
+    const lead = (first.getDay() + 6) % 7; // Monday first
+    const now = today();
+    const prevMonth = isoDate(new Date(m.getFullYear(), m.getMonth(), 0));
+    const nextMonth = isoDate(new Date(m.getFullYear(), m.getMonth() + 1, 1));
+    const names = Array.from({ length: 7 }, (_, i) =>
+      `<span class="wn">${esc(addDays(new Date(2024, 0, 1), i).toLocaleDateString(lang, { weekday: "narrow" }))}</span>`,
+    ).join("");
+    let cells = "<span></span>".repeat(lead);
+    for (let n = 1; n <= days; n++) {
+      const iso = isoDate(new Date(m.getFullYear(), m.getMonth(), n));
+      const cls = `pd${iso === this.ctx.date ? " on" : ""}${iso === now ? " now" : ""}`;
+      cells += `<button class="${cls}" data-action="go" data-date="${iso}" ${this._open(iso) ? "" : "disabled"}>${n}</button>`;
+    }
+    return `<div class="picker" role="dialog" aria-label="Pick a day">
+      <div class="phead">
+        <button class="icon" data-action="month" data-step="-1" ${this._firstDay && prevMonth < this._firstDay ? "disabled" : ""} title="Previous month">‹</button>
+        <b>${esc(m.toLocaleDateString(lang, { month: "long", year: "numeric" }))}</b>
+        <button class="icon" data-action="month" data-step="1" ${nextMonth > now ? "disabled" : ""} title="Next month">›</button>
+      </div>
+      <div class="pgrid">${names}${cells}</div>
+      <div class="pfoot"><button class="link" data-action="today">Today</button></div>
+    </div>`;
   }
 
   // MARK: render
@@ -60,9 +150,7 @@ class DayTab extends JuniorTab {
   _render() {
     const d = this._data;
     const lang = this.ctx.lang;
-    const label = parseDate(this.ctx.date).toLocaleDateString(lang, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-    const isToday = this.ctx.date === today();
-    const before = d?.first_day && this.ctx.date <= d.first_day;
+    if (d?.first_day) this._firstDay = d.first_day;
 
     let body;
     if (this._error) body = `<ha-card class="msg">Couldn't load the day: ${esc(this._error)}</ha-card>`;
@@ -82,13 +170,7 @@ class DayTab extends JuniorTab {
 
     this._drawnWidth = this._chartWidth();
     this.shadowRoot.innerHTML = `<style>${BASE_STYLE}${STYLE}</style>
-      <div class="bar">
-        <button class="icon" data-action="prev" title="Previous day" ${before ? "disabled" : ""}>‹</button>
-        <label class="date"><span>${esc(label)}</span><input id="pick" type="date" value="${this.ctx.date}" max="${today()}" aria-label="Pick a day"></label>
-        <button class="icon" data-action="next" title="Next day" ${isToday ? "disabled" : ""}>›</button>
-        <button class="btn" data-action="today" ${isToday ? "disabled" : ""}>Today</button>
-        ${this._loading ? `<span class="spinner"></span>` : ""}
-      </div>
+      ${this._dayBar()}
       ${body}`;
     const slot = this.shadowRoot.getElementById("journal");
     if (slot && d) {
@@ -116,10 +198,12 @@ class DayTab extends JuniorTab {
       if (this._data && Math.abs(w - (this._drawnWidth ?? w)) > 40) this._render();
     });
     this._resize.observe(this);
+    window.addEventListener("keydown", this._onKey);
   }
 
   disconnectedCallback() {
     this._resize?.disconnect();
+    window.removeEventListener("keydown", this._onKey);
   }
 
   _tiles(d) {
@@ -279,12 +363,43 @@ function upcoming(d, lang) {
 }
 
 const STYLE = `
-  .bar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:16px; }
-  .bar .icon { width:34px; height:34px; border-radius:50%; border:0; background:none; color:var(--primary-text-color); font-size:24px; line-height:1; cursor:pointer; }
-  .bar .icon:hover:not([disabled]) { background:var(--secondary-background-color); }
-  .bar .icon[disabled] { color:var(--disabled-text-color); cursor:default; }
-  .date { position:relative; font-size:16px; font-weight:500; min-width:220px; text-align:center; cursor:pointer; }
-  .date input { position:absolute; inset:0; opacity:0; cursor:pointer; width:100%; }
+  .daybar { position:relative; display:flex; align-items:center; gap:6px; margin-bottom:16px; padding:6px 8px;
+    background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:var(--ha-card-border-radius, 12px); }
+  .icon { width:36px; height:36px; border-radius:50%; border:0; background:none; color:var(--primary-text-color); font-size:24px; line-height:1;
+    cursor:pointer; flex:none; }
+  .icon:hover:not([disabled]) { background:var(--secondary-background-color); }
+  .icon[disabled] { color:var(--disabled-text-color); cursor:default; }
+  .datebtn { display:flex; align-items:center; gap:10px; border:0; background:none; color:inherit; font:inherit; cursor:pointer;
+    padding:4px 10px 4px 4px; border-radius:12px; text-align:left; min-width:0; }
+  .datebtn:hover, .datebtn.open { background:var(--secondary-background-color); }
+  .datebtn .big { width:44px; height:44px; flex:none; border-radius:12px; display:flex; align-items:center; justify-content:center;
+    font-size:21px; font-weight:600; background:var(--primary-color); color:var(--text-primary-color, white); }
+  .dtext { display:flex; flex-direction:column; line-height:1.25; min-width:0; }
+  .dtext b { font-size:15px; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .dtext small { font-size:12px; color:var(--secondary-text-color); }
+  .caret { color:var(--secondary-text-color); font-size:12px; transition:transform .15s; }
+  .datebtn.open .caret { transform:rotate(180deg); }
+  .week { display:flex; gap:4px; margin-left:10px; padding-left:12px; border-left:1px solid var(--divider-color); }
+  .wd, .pd { border:0; background:none; color:var(--primary-text-color); font:inherit; cursor:pointer; border-radius:10px; }
+  .wd { width:38px; padding:4px 0; display:flex; flex-direction:column; align-items:center; gap:1px; }
+  .wd small { font-size:11px; color:var(--secondary-text-color); text-transform:uppercase; }
+  .wd b { font-size:15px; font-weight:500; }
+  .wd:hover:not([disabled]), .pd:hover:not([disabled]) { background:var(--secondary-background-color); }
+  .wd.on, .pd.on { background:var(--primary-color); color:var(--text-primary-color, white); }
+  .wd.on small { color:inherit; opacity:.85; }
+  .wd.now:not(.on), .pd.now:not(.on) { box-shadow:inset 0 0 0 1.5px var(--primary-color); }
+  .wd[disabled], .pd[disabled] { color:var(--disabled-text-color); cursor:default; }
+  .wd[disabled] small { color:inherit; }
+  .grow { flex:1; }
+  .picker { position:absolute; top:calc(100% + 6px); left:44px; z-index:5; width:296px; padding:10px 12px 8px;
+    background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:14px;
+    box-shadow:0 8px 28px rgba(0,0,0,.18); }
+  .phead { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
+  .phead b { font-size:15px; font-weight:500; }
+  .pgrid { display:grid; grid-template-columns:repeat(7, 1fr); gap:2px; text-align:center; }
+  .wn { font-size:11px; color:var(--secondary-text-color); padding:4px 0; text-transform:uppercase; }
+  .pd { height:36px; font-size:14px; }
+  .pfoot { display:flex; justify-content:flex-end; padding-top:6px; font-size:14px; }
   .layout { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,1fr); gap:16px; align-items:start; }
   .main { display:flex; flex-direction:column; gap:16px; min-width:0; }
   .side { display:flex; flex-direction:column; gap:16px; order:2; }
@@ -298,6 +413,7 @@ const STYLE = `
   .upcoming span { display:inline-flex; align-items:center; gap:6px; }
   .upcoming i { width:10px; height:10px; border-radius:3px; display:inline-block; }
   .upcoming b { color:var(--primary-text-color); font-weight:500; }
+  @media (max-width: 1100px) { .week { margin-left:4px; padding-left:8px; } .wd { width:32px; } }
   @media (max-width: 870px) {
     .layout { grid-template-columns:1fr; }
     .side { order:0; display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:10px; }
@@ -308,7 +424,12 @@ const STYLE = `
   @media (max-width: 480px) {
     .side { grid-template-columns:1fr 1fr; }
     .side .tilewrap:last-child { grid-column:1 / -1; }
-    .date { min-width:0; flex:1; font-size:15px; }
+    .daybar { padding:4px; gap:2px; }
+    .week, .daybar .grow { display:none; }
+    .datebtn { flex:1; gap:8px; }
+    .datebtn .big { width:40px; height:40px; font-size:19px; }
+    .dtext b { font-size:14px; }
+    .picker { left:8px; right:8px; width:auto; }
   }
 `;
 
