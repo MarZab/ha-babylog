@@ -293,8 +293,10 @@ const STYLE = `
   .grid-row { display:grid; grid-template-columns:84px minmax(0,1fr) auto minmax(140px, 22%); align-items:center; column-gap:12px; }
   .notes { font-size:12px; line-height:1.3; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
     overflow-wrap:anywhere; }
-  .notes time { color:var(--secondary-text-color); font-variant-numeric:tabular-nums; }
-  .notes span + span::before { content:"· "; color:var(--secondary-text-color); }
+  .notes time { color:var(--secondary-text-color); font-variant-numeric:tabular-nums; font-size:11px; }
+  .notes span { margin-right:8px; }
+  .notes span::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:${C.note};
+    margin-right:5px; vertical-align:1px; }
   .head-notes { color:var(--secondary-text-color); font-size:12px; display:block; }
   .axis { position:sticky; top:0; z-index:2; background:var(--ha-card-background, var(--card-background-color, white));
     padding:6px 0 4px; border-bottom:1px solid var(--divider-color); margin-bottom:4px; }

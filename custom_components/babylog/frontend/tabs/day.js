@@ -8,16 +8,17 @@
 // one. Data: babylog/day; writes: babylog/comment/add|update|delete.
 
 import { BASE_STYLE, C, JuniorTab, addDays, esc, hm, isoDate, pad, parseDate, tile } from "../common.js";
+import "../journal.js";
 
 const SLEEP_LABEL = { nap: "Nap", bedtime: "Bedtime", back_to_sleep: "Back to sleep", night: "Night", morning: "Up for the day" };
 
 class DayTab extends JuniorTab {
   constructor() {
     super();
-    this._editing = null; // journal entry id being edited
-    this._confirm = null; // journal entry id waiting for delete confirmation
+    // The journal component lives across re-renders (keeps what is being typed).
+    this._journalEl = document.createElement("junior-journal");
+    this.shadowRoot.addEventListener("journal-changed", () => this.load());
     this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
-    this.shadowRoot.addEventListener("submit", (ev) => this._onSubmit(ev));
     this.shadowRoot.addEventListener("change", (ev) => {
       if (ev.target.id === "pick" && ev.target.value) this.ctx.open("day", ev.target.value);
     });
@@ -47,57 +48,16 @@ class DayTab extends JuniorTab {
   _onClick(ev) {
     const el = ev.target.closest("[data-action]");
     if (!el) return;
-    const { action, id } = el.dataset;
+    const { action } = el.dataset;
     const day = parseDate(this.ctx.date);
     if (action === "prev") this.ctx.open("day", isoDate(addDays(day, -1)));
     else if (action === "next") this.ctx.open("day", isoDate(addDays(day, 1)));
     else if (action === "today") this.ctx.open("day", isoDate(new Date()));
-    else if (action === "edit") {
-      this._editing = id;
-      this._confirm = null;
-      this._render();
-      this.shadowRoot.querySelector(`form[data-id="${CSS.escape(id)}"] textarea`)?.focus();
-    } else if (action === "cancel") {
-      this._editing = null;
-      this._confirm = null;
-      this._render();
-    } else if (action === "delete") {
-      this._confirm = id;
-      this._render();
-    } else if (action === "confirm-delete") this._write("babylog/comment/delete", { entry_id: id });
-  }
-
-  _onSubmit(ev) {
-    ev.preventDefault();
-    const form = ev.target;
-    const text = form.elements.text.value.trim();
-    const time = form.elements.time.value;
-    if (!text) return;
-    const at = `${this._data.date}T${time || "12:00"}`; // Home Assistant's local time
-    if (form.dataset.id) this._write("babylog/comment/update", { entry_id: form.dataset.id, text, at });
-    else this._write("babylog/comment/add", { text, at }, form);
-  }
-
-  async _write(type, data, form = null) {
-    this._writeError = null;
-    try {
-      await this.ctx.ws(type, data);
-      this._editing = null;
-      this._confirm = null;
-      if (form) form.reset();
-      this._draft = "";
-    } catch (err) {
-      this._writeError = err.message ?? String(err);
-    }
-    await this.load();
   }
 
   // MARK: render
 
   _render() {
-    // Keep what is being typed in the add form across re-renders (app syncs).
-    const draft = this.shadowRoot.querySelector("form.add textarea");
-    if (draft) this._draft = draft.value;
     const d = this._data;
     const lang = this.ctx.lang;
     const label = parseDate(this.ctx.date).toLocaleDateString(lang, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -116,7 +76,7 @@ class DayTab extends JuniorTab {
             ${timeline(d, lang, this._chartWidth())}
             ${d.today ? upcoming(d, lang) : ""}
           </ha-card>
-          ${this._journal(d)}
+          <ha-card class="journal"><div class="head"><h2>Journal</h2></div><div id="journal"></div></ha-card>
         </div>
       </div>`;
 
@@ -130,8 +90,14 @@ class DayTab extends JuniorTab {
         ${this._loading ? `<span class="spinner"></span>` : ""}
       </div>
       ${body}`;
-    const add = this.shadowRoot.querySelector("form.add textarea");
-    if (add && this._draft) add.value = this._draft;
+    const slot = this.shadowRoot.getElementById("journal");
+    if (slot && d) {
+      const j = this._journalEl;
+      j.ctx = this.ctx;
+      j.options = { day: d.date, compose: "bottom", groups: false, link: false, empty: "Nothing in the journal for this day yet." };
+      j.entries = d.journal;
+      slot.replaceWith(j);
+    }
   }
 
   /** The timeline's drawing width: about its on-screen width, so text stays readable. */
@@ -173,48 +139,12 @@ class DayTab extends JuniorTab {
       <div class="tilewrap">${tile("Diapers", `${day.diapers}`, `${day.wet} wet · ${day.poopy} poopy`, C.wet)}</div>`;
   }
 
-  _journal(d) {
-    const lang = this.ctx.lang;
-    const nowTime = inputTime(new Date().toISOString());
-    const entries = d.journal
-      .map((e) => {
-        const time = timeOf(e.at, lang);
-        if (this._editing === e.id) {
-          return `<li><form data-id="${esc(e.id)}" class="edit">
-            <input name="time" type="time" value="${esc(inputTime(e.at))}" required>
-            <textarea name="text" rows="3" required>${esc(e.text)}</textarea>
-            <div class="actions"><button class="btn" type="submit">Save</button><button class="btn" type="button" data-action="cancel">Cancel</button></div>
-          </form></li>`;
-        }
-        const confirm =
-          this._confirm === e.id
-            ? `<div class="confirm">Delete this entry? <button class="btn danger" data-action="confirm-delete" data-id="${esc(e.id)}">Delete</button><button class="btn" data-action="cancel">Keep</button></div>`
-            : "";
-        return `<li><span class="time">${esc(time)}</span><div class="text">${esc(e.text)}</div>
-          <span class="tools"><button class="link" data-action="edit" data-id="${esc(e.id)}">Edit</button><button class="link" data-action="delete" data-id="${esc(e.id)}">Delete</button></span>${confirm}</li>`;
-      })
-      .join("");
-    return `<ha-card class="journal">
-      <div class="head"><h2>Journal</h2></div>
-      ${entries ? `<ul>${entries}</ul>` : `<div class="empty">Nothing in the journal for this day.</div>`}
-      ${this._writeError ? `<div class="error">${esc(this._writeError)}</div>` : ""}
-      <form class="add">
-        <input name="time" type="time" value="${d.today ? nowTime : "12:00"}" aria-label="Time" required>
-        <textarea name="text" rows="2" placeholder="Add to the journal…" aria-label="Journal entry" required></textarea>
-        <button class="btn" type="submit">Add</button>
-      </form>
-    </ha-card>`;
-  }
 }
 
 // Times show in Home Assistant's time zone (the day boundaries and the times
 // the panel sends are Home Assistant's local time), whatever the browser's is.
 let TZ;
 const timeOf = (iso, lang) => new Date(iso).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit", timeZone: TZ });
-/** "HH:MM" (24 h) of an ISO time in Home Assistant's zone, for a time input. */
-function inputTime(iso) {
-  return new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: TZ });
-}
 
 function legendHtml(today) {
   const items = [["Sleep", C.sleep], ["Bottle", C.bottle], ["Breast", C.feed], ["Wet", C.wet], ["Poopy", C.poopy], ["Journal", C.note]];
@@ -371,18 +301,6 @@ const STYLE = `
   .upcoming span { display:inline-flex; align-items:center; gap:6px; }
   .upcoming i { width:10px; height:10px; border-radius:3px; display:inline-block; }
   .upcoming b { color:var(--primary-text-color); font-weight:500; }
-  .journal ul { list-style:none; margin:0 0 12px; padding:0; display:flex; flex-direction:column; }
-  .journal li { display:grid; grid-template-columns:56px 1fr auto; gap:4px 12px; padding:10px 0; border-bottom:1px solid var(--divider-color); align-items:start; }
-  .journal .time { color:var(--secondary-text-color); font-size:13px; padding-top:2px; font-variant-numeric:tabular-nums; }
-  .journal .text { white-space:pre-wrap; overflow-wrap:anywhere; }
-  .journal .tools { display:flex; gap:12px; font-size:13px; }
-  .journal .confirm { grid-column:1 / -1; display:flex; align-items:center; gap:8px; font-size:13px; }
-  .btn.danger { color:var(--error-color, #db4437); }
-  .journal form { display:grid; grid-template-columns:auto 1fr auto; gap:8px; align-items:start; }
-  .journal form.edit { grid-column:1 / -1; grid-template-columns:auto 1fr; }
-  .journal form.edit .actions { grid-column:1 / -1; display:flex; gap:8px; }
-  .journal textarea { width:100%; resize:vertical; min-height:38px; }
-  .error { color:var(--error-color, #db4437); font-size:13px; margin:0 0 8px; }
   @media (max-width: 870px) {
     .layout { grid-template-columns:1fr; }
     .side { order:0; display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:10px; }
@@ -394,8 +312,6 @@ const STYLE = `
     .side { grid-template-columns:1fr 1fr; }
     .side .tilewrap:last-child { grid-column:1 / -1; }
     .date { min-width:0; flex:1; font-size:15px; }
-    .journal form { grid-template-columns:auto 1fr; }
-    .journal form.add .btn { grid-column:1 / -1; }
   }
 `;
 
