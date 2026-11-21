@@ -229,7 +229,7 @@ class DayTab extends JuniorTab {
 }
 
 function legendHtml(today) {
-  const items = [["Sleep", C.sleep], ["Bottle", C.bottle], ["Breast", C.feed], ["Wet", C.wet], ["Poopy", C.poopy]];
+  const items = [["Sleep", C.sleep], ["Feed (breast: L / R / B)", C.bottle], ["Wet", C.wet], ["Poopy", C.poopy]];
   if (today) items.push(["Predicted", "color-mix(in srgb, var(--secondary-text-color) 35%, transparent)"]);
   return `<div class="legend">${items.map(([n, c]) => `<span><i style="background:${c}"></i>${esc(n)}</span>`).join("")}</div>`;
 }
@@ -278,22 +278,29 @@ function timeline(d, lang, width = 760) {
     svg += `<text x="${L - 10}" y="${y + rowH / 2 + 4}" class="ylab">${name}</text>`;
   }
 
-  // Logged.
+  // Logged. Feeds as thick as sleeps, all in the bottle colour; a breast feed
+  // carries its side (L, R, B). Diapers as circles under the rows.
+  const SIDE = { left: "L", right: "R", breast: "B" };
+  const h = rowH - 8;
   for (const s of d.day.segments) {
     const sleep = s.kind === "sleep";
-    const y = sleep ? rows.sleep : rows.feed;
+    const y = (sleep ? rows.sleep : rows.feed) + (rowH - h) / 2;
     const end = s.active && nowMin != null ? nowMin : s.end;
-    const h = sleep ? rowH - 8 : rowH - 14;
-    const color = sleep ? C.sleep : C[s.type] ?? C.feed;
+    const letter = sleep ? null : SIDE[s.type];
+    const w = Math.max(x(end) - x(s.start), letter ? 12 : 3);
     const tip = `${sleep ? "Sleep" : s.type === "bottle" ? "Bottle" : "Breast"} ${clockOf(s.start)}–${s.active ? "now" : clockOf(s.end)} (${hm(end - s.start)})${s.amount_ml ? `, ${s.amount_ml} mL` : ""}`;
-    svg += `<rect x="${x(s.start)}" y="${y + (rowH - h) / 2}" width="${Math.max(x(end) - x(s.start), 3)}" height="${h}" rx="1" fill="${color}"><title>${esc(tip)}</title></rect>`;
+    svg += `<g><title>${esc(tip)}</title><rect x="${x(s.start)}" y="${y}" width="${w}" height="${h}" rx="1" fill="${sleep ? C.sleep : C.bottle}"/>${
+      letter ? `<text x="${x(s.start) + 6}" y="${y + h / 2 + 4}" class="sideletter">${letter}</text>` : ""
+    }</g>`;
   }
   for (const e of d.day.events) {
-    const cx = x(e.minute);
-    if (e.kind === "diaper") {
-      const tip = `Diaper ${clockOf(e.minute)}: ${[e.wet && "wet", e.pooped && "poopy"].filter(Boolean).join(" + ")}`;
-      svg += `<circle cx="${cx}" cy="${mk + 8}" r="5" fill="${e.pooped ? C.poopy : C.wet}" class="marker"><title>${esc(tip)}</title></circle>`;
-    }
+    if (e.kind !== "diaper") continue;
+    const cx = x(e.minute), cy = mk + 8, r = 5;
+    const tip = `Diaper ${clockOf(e.minute)}: ${[e.wet && "wet", e.pooped && "poopy"].filter(Boolean).join(" + ") || "dry"}`;
+    const dot = e.wet && e.pooped
+      ? `<path d="M${cx},${cy - r} A${r},${r} 0 0 0 ${cx},${cy + r} Z" fill="${C.wet}"/><path d="M${cx},${cy - r} A${r},${r} 0 0 1 ${cx},${cy + r} Z" fill="${C.poopy}"/>`
+      : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${e.pooped ? C.poopy : e.wet ? C.wet : "var(--secondary-text-color)"}"/>`;
+    svg += `<g><title>${esc(tip)}</title>${dot}</g>`;
   }
 
   // Predicted (today).
@@ -412,6 +419,7 @@ const STYLE = `
   .tilewrap:not(:has(.next)) ha-card { border-radius:var(--ha-card-border-radius,12px); }
   line.midnight { stroke:var(--secondary-text-color); stroke-dasharray:3 3; }
   .upcoming { display:flex; flex-wrap:wrap; gap:6px 16px; margin-top:10px; font-size:13px; color:var(--secondary-text-color); }
+  .sideletter { font-size:10px; font-weight:700; fill:#fff; text-anchor:middle; pointer-events:none; }
   .upcoming span { display:inline-flex; align-items:center; gap:6px; }
   .upcoming i { width:10px; height:10px; border-radius:3px; display:inline-block; }
   .upcoming b { color:var(--primary-text-color); font-weight:500; }
