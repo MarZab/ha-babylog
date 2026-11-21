@@ -10,6 +10,36 @@
       "single_instance_allowed": "Already configured."
     }
   },
+  "entity": {
+    "binary_sensor": {
+      "feed_window": {
+        "name": "Feed window"
+      },
+      "sleeping": {
+        "name": "Sleeping"
+      }
+    },
+    "sensor": {
+      "diaper": {
+        "name": "Diaper",
+        "state": {
+          "wet": "Wet",
+          "poopy": "Poopy",
+          "both": "Wet and poopy"
+        }
+      },
+      "feeding": {
+        "name": "Feeding",
+        "state": {
+          "none": "None",
+          "bottle": "Bottle",
+          "left": "Left breast",
+          "right": "Right breast",
+          "breast": "Breast"
+        }
+      }
+    }
+  },
   "services": {
     "upsert": {
       "name": "Upsert records",

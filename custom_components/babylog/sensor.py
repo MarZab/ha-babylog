@@ -116,8 +116,7 @@ def _diaper_attrs(c: Ctx) -> dict[str, Any]:
 DESCRIPTIONS: tuple[BabyLogSensorDescription, ...] = (
     BabyLogSensorDescription(
         key="feeding",
-        name="Feeding",
-        icon="mdi:baby-bottle-outline",
+        translation_key="feeding",
         device_class=SensorDeviceClass.ENUM,
         options=FEEDING_STATES,
         value_fn=_feeding,
@@ -125,8 +124,7 @@ DESCRIPTIONS: tuple[BabyLogSensorDescription, ...] = (
     ),
     BabyLogSensorDescription(
         key="diaper",
-        name="Diaper",
-        icon="mdi:water",
+        translation_key="diaper",
         device_class=SensorDeviceClass.ENUM,
         options=DIAPER_STATES,
         value_fn=lambda c: _diaper_type(d) if (d := c.latest(KIND_DIAPER)) else None,

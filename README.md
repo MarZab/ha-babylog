@@ -1,7 +1,7 @@
 # Junior Baby Log for Home Assistant
 
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories)
-[![Validate](https://github.com/marzab/junior-ha/actions/workflows/validate.yml/badge.svg)](https://github.com/marzab/junior-ha/actions/workflows/validate.yml)
+[![Validate](https://github.com/MarZab/ha-babylog/actions/workflows/validate.yml/badge.svg)](https://github.com/MarZab/ha-babylog/actions/workflows/validate.yml)
 
 Brings the feeds, sleeps and diaper changes logged in the **Junior** iOS baby
 log into Home Assistant: live sensors for automations, a sidebar panel with
@@ -28,7 +28,7 @@ All data stays in your Home Assistant (`.storage/babylog.*`).
 
 ### HACS
 
-1. HACS → ⋮ → **Custom repositories** → add `https://github.com/marzab/junior-ha`
+1. HACS → ⋮ → **Custom repositories** → add `https://github.com/MarZab/ha-babylog`
    with category **Integration**.
 2. Install **Junior Baby Log** and restart Home Assistant.
 

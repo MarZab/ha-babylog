@@ -1,0 +1,54 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "feed_window": {
+        "default": "mdi:baby-bottle-outline"
+      },
+      "sleeping": {
+        "default": "mdi:sleep",
+        "state": {
+          "off": "mdi:sleep-off"
+        }
+      }
+    },
+    "sensor": {
+      "diaper": {
+        "default": "mdi:human-baby-changing-table",
+        "state": {
+          "wet": "mdi:water",
+          "poopy": "mdi:emoticon-poop",
+          "both": "mdi:emoticon-poop"
+        }
+      },
+      "feeding": {
+        "default": "mdi:baby-bottle-outline",
+        "state": {
+          "bottle": "mdi:baby-bottle",
+          "left": "mdi:mother-nurse",
+          "right": "mdi:mother-nurse",
+          "breast": "mdi:mother-nurse"
+        }
+      }
+    }
+  },
+  "services": {
+    "upsert": {
+      "service": "mdi:database-edit-outline"
+    },
+    "delete": {
+      "service": "mdi:delete-outline"
+    },
+    "list": {
+      "service": "mdi:format-list-bulleted"
+    },
+    "export": {
+      "service": "mdi:export"
+    },
+    "import": {
+      "service": "mdi:import"
+    },
+    "stats": {
+      "service": "mdi:chart-bar"
+    }
+  }
+}

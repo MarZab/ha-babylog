@@ -4,8 +4,11 @@
   "after_dependencies": [
     "cloud"
   ],
+  "categories": [
+    "health_wellbeing"
+  ],
   "codeowners": [
-    "@marzab"
+    "@MarZab"
   ],
   "config_flow": true,
   "dependencies": [
@@ -15,10 +18,10 @@
     "panel_custom",
     "webhook"
   ],
-  "documentation": "https://github.com/marzab/junior-ha",
+  "documentation": "https://github.com/MarZab/ha-babylog",
   "integration_type": "service",
   "iot_class": "local_push",
-  "issue_tracker": "https://github.com/marzab/junior-ha/issues",
+  "issue_tracker": "https://github.com/MarZab/ha-babylog/issues",
   "requirements": [],
   "single_config_entry": true,
   "version": "0.1.0"
