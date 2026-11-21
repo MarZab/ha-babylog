@@ -206,15 +206,15 @@ Removing the integration keeps the database; adding it again picks the records
 up. To start over, remove the integration and delete `/config/babylog/`
 yourself.
 
-### Moving from 0.1 (JSON storage)
+### Moving from 0.1 (JSON storage) to 0.3
 
-0.1 kept the log in `.storage/babylog.<entry id>`. 0.2 doesn't read that file;
+0.1 kept the log in `.storage/babylog.<entry id>`. 0.3 doesn't read that file;
 move the data with an export and an import (version history is not carried
 over, soft-deleted entries are):
 
 1. On 0.1, for each baby: `babylog.export` with `include_deleted: true` (or
    `GET /api/babylog/backup?baby_id=…&include_deleted=1`) and save the file.
-2. Update to 0.2 and restart Home Assistant.
+2. Update to 0.3 and restart Home Assistant.
 3. For each file: Configure → **Import backup**, *Merge* (or
    `babylog.import` with `mode: merge`). Deleted entries arrive deleted.
 
