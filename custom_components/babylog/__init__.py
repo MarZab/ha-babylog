@@ -29,6 +29,7 @@ from .const import BINARY_SENSOR_KEYS, DOMAIN, PANEL_URL_PATH, SENSOR_KEYS, STAT
 from .entity import device_identifier
 from .pairing import async_setup_pairing
 from .services import async_register_services
+from . import websocket_api
 from .db import DatabaseError
 from .store import BabyLogStore
 from .views import BabyLogBackupView
@@ -51,14 +52,11 @@ def _versioned(name: str) -> str:
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_register_services(hass)
+    websocket_api.async_register(hass)
     hass.http.register_view(BabyLogBackupView())
     await hass.http.async_register_static_paths(
         [StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=False)]
     )
-    # Makes `custom:junior-card` available on every dashboard without adding a
-    # Lovelace resource by hand.
-    card_url = await hass.async_add_executor_job(_versioned, "junior-card.js")
-    frontend.add_extra_js_url(hass, card_url)
     return True
 
 

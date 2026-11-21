@@ -17,7 +17,6 @@ statistics and a 16-hour prediction, and a dashboard card.
   learned from the last days of logs.
 - **Junior panel** in the sidebar: day / week / month statistics, a 24-hour
   rhythm chart per day and a Gantt chart of the last 4 and next 16 hours.
-- **Dashboard card** `custom:junior-card`.
 - **Stored in SQLite** (`/config/babylog/babylog.db`), included in Home
   Assistant backups; nothing is ever deleted (soft deletes with full version
   history). Import and export in the app's backup format.
@@ -72,7 +71,7 @@ and `since` says from when; everything else is an attribute.
 - `since`: when feeding / sleep started, or when the last one ended (so "time
   since the last feed" and wake windows come straight from it).
 - `*_today_pct`: today so far as a percentage of the average day over the
-  previous 7 days (days without entries are skipped). Milk counts bottles.
+  previous 14 days (days without entries are skipped). Milk counts bottles.
 - `next_*` / `wake_*`: predictions, see below.
 - `next_event`'s last feed, nap and night are the predictor's view: a feed and
   its top-up are one feed, sleeps a few minutes apart are one sleep, and a
@@ -125,19 +124,6 @@ records, so it reaches back as far as the app's logs do:
 - **Rhythm**: a 24-hour timeline per day with sleeps, feeds, diapers and notes.
 - Milk and diaper bars (per hour in Day view, per day otherwise) and sleep per
   day (night vs naps) for longer ranges.
-
-## Dashboard card
-
-```yaml
-type: custom:junior-card
-baby: baby        # optional: entity id prefix; defaults to the first baby
-title: Junior     # optional
-```
-
-Feeding now / time since the last feed, asleep or awake since, the last diaper,
-today's milk and sleep as bars against a usual day, and the next nap and feed
-windows. Tapping it opens the panel. The card is loaded by the integration; no
-resource needs to be added.
 
 ## Predictions
 

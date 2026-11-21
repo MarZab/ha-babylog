@@ -189,11 +189,15 @@ class Database:
         with self._cursor() as conn:
             return Transaction(conn).record(record_id)
 
-    def select(self, where: str = "1", params: Iterable[Any] = (), order: str = "started_at") -> list[dict[str, Any]]:
+    def select(
+        self, where: str = "1", params: Iterable[Any] = (), order: str = "started_at", limit: int | None = None
+    ) -> list[dict[str, Any]]:
         """Current versions matching a WHERE clause over `records`."""
+        sql = f"SELECT {_COLS} FROM records WHERE {where} ORDER BY {order}"
+        if limit is not None:
+            sql += f" LIMIT {int(limit)}"
         with self._cursor() as conn:
-            rows = conn.execute(f"SELECT {_COLS} FROM records WHERE {where} ORDER BY {order}", tuple(params))
-            return [from_row(row) for row in rows]
+            return [from_row(row) for row in conn.execute(sql, tuple(params))]
 
     def first(self, where: str, params: Iterable[Any], order: str) -> dict[str, Any] | None:
         with self._cursor() as conn:

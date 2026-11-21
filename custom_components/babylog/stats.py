@@ -7,6 +7,7 @@ days they cover; an active session runs to "now".
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 
@@ -36,7 +37,7 @@ def _feed_type(r: Record) -> str:
 
 
 def stats_range(start: date, days: int, tz: tzinfo) -> tuple[datetime, datetime]:
-    """The records `compute_stats` needs: [start - 7 days, start + days)."""
+    """The records `compute_stats` needs: [start - BASELINE_DAYS, start + days)."""
     d0 = datetime.combine(start - timedelta(days=BASELINE_DAYS), time.min, tzinfo=tz)
     return d0, datetime.combine(start + timedelta(days=days), time.min, tzinfo=tz)
 
@@ -101,7 +102,10 @@ def compute_stats(
 
     for r in records:
         r_end = end_of(r)
-        for i in range(days):
+        # Only the days this record touches (the bounds are sorted).
+        first = max(bisect_right(bounds, r.started_at) - 1, 0)
+        last = min(bisect_right(bounds, r_end), days)
+        for i in range(first, last):
             d0, d1 = bounds[i], bounds[i + 1]
             day = out_days[i]
             started_today = d0 <= r.started_at < d1

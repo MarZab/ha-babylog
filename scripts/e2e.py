@@ -619,7 +619,7 @@ def run(client: Client, restart: bool, restore: bool = False) -> None:
     check("stats skip soft-deleted", not any(e.get("comment") == "hiccups" for e in st["events"]), st["events"])
     check("stats segments", sorted(x["type"] for x in st["segments"]) == ["bottle", "left", "right", "sleep"], st["segments"])
     check("stats default baby", client.call("stats", {"days": 1})["baby"]["id"] in (BABY_A, BABY_B))
-    for name in ("junior-panel.js", "junior-card.js"):
+    for name in ("junior-panel.js",):
         status, _ = request("GET", f"/babylog_static/{name}")
         check(f"serves {name}", status == 200, status)
     for entity in ("sensor.junior_feeding", "sensor.junior_diaper"):

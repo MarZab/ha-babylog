@@ -1,7 +1,7 @@
 """Today's milk and sleep, and how they compare with a typical day last week.
 
 `*_pct` is today so far as a percentage of the average full day over the
-previous 7 days (only days with any entries count, so a gap in logging doesn't
+previous 14 days (only days with any entries count, so a gap in logging doesn't
 drag the average down). Recomputed on every change and at midnight.
 
 The functions take a baby's live records covering the days they look at
@@ -17,7 +17,7 @@ from typing import Any
 from .const import KIND_BOTTLE, KIND_FEEDING, KIND_SLEEP
 from .record import Record
 
-BASELINE_DAYS = 7
+BASELINE_DAYS = 14
 
 
 def milk_between(records: Iterable[Record], start: datetime, end: datetime) -> int:
@@ -43,7 +43,7 @@ def pct(today: float, baseline: list[float]) -> int | None:
 
 
 def baseline_days(records: list[Record], before: date, tz: tzinfo) -> list[tuple[datetime, datetime]]:
-    """The (up to) 7 local days before `before` that have any entries."""
+    """The (up to) BASELINE_DAYS local days before `before` that have any entries."""
     days = []
     for back in range(1, BASELINE_DAYS + 1):
         d0 = datetime.combine(before - timedelta(days=back), time.min, tz)
@@ -55,7 +55,7 @@ def baseline_days(records: list[Record], before: date, tz: tzinfo) -> list[tuple
 
 def today_totals(records: list[Record], today: date, tz: tzinfo) -> dict[str, dict[str, Any]]:
     """{"feeding": {...attrs}, "sleeping": {...attrs}} from records covering
-    the 7 days before `today` and `today`."""
+    the BASELINE_DAYS days before `today` and `today`."""
     start = datetime.combine(today, time.min, tz)
     end = start + timedelta(days=1)
     past_days = baseline_days(records, today, tz)

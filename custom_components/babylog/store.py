@@ -37,6 +37,7 @@ from .const import (
     DB_FOLDER,
     DEFAULT_BABY_NAME,
     KIND_BOTTLE,
+    KIND_COMMENT,
     KIND_DIAPER,
     KIND_FEEDING,
     KIND_SLEEP,
@@ -342,10 +343,30 @@ class BabyLogStore:
 
         return await self._async_write(run)
 
+    async def async_edit(self, record_id: str, **changes: Any) -> Record:
+        """A new version of a record with `changes` (e.g. comment, started_at),
+        stamped now; the old one goes to history. Raises KeyError for an unknown
+        or deleted record."""
+
+        def run(tx: Transaction, babies: dict[str, str]) -> tuple[bool, Record]:
+            raw = tx.record(record_id)
+            if raw is None or raw["deleted_at"] is not None:
+                raise KeyError(record_id)
+            current = Record.from_dict(raw)
+            updated = replace(current, **changes, modified_at=max(dt_util.utcnow(), current.modified_at))
+            if updated.same_content(current):
+                return False, current
+            self._write(tx, updated, babies)
+            return True, updated
+
+        return await self._async_write(run)
+
     # MARK: queries (synchronous: call them in the executor)
 
-    def _records(self, where: str, params: Iterable[Any], order: str = "started_at") -> list[Record]:
-        return [Record.from_dict(raw) for raw in self.db.select(where, params, order)]
+    def _records(
+        self, where: str, params: Iterable[Any], order: str = "started_at", limit: int | None = None
+    ) -> list[Record]:
+        return [Record.from_dict(raw) for raw in self.db.select(where, params, order, limit)]
 
     def history(self, ids: Iterable[str]) -> dict[str, list[Record]]:
         """Older versions per record id, oldest first."""
@@ -390,6 +411,35 @@ class BabyLogStore:
             where += " AND pooped = 1" if pooped else " AND pooped = 0"
         raw = self.db.first(where, [baby_id, *params], "started_at DESC")
         return Record.from_dict(raw) if raw else None
+
+    def first_entry(self, baby_id: str) -> Record | None:
+        """The baby's oldest live record (where history starts)."""
+        raw = self.db.first(f"baby_id = ? AND {_LIVE}", [baby_id], "started_at")
+        return Record.from_dict(raw) if raw else None
+
+    def comments(
+        self,
+        baby_id: str,
+        before: datetime | None = None,
+        since: datetime | None = None,
+        limit: int | None = None,
+        before_cursor: tuple[datetime, str] | None = None,
+    ) -> list[Record]:
+        """Live journal entries (comments) started in [since, before), newest
+        first (ties by id). `before_cursor` (time, id of the last entry of a
+        page) continues after that entry."""
+        where, params = f"baby_id = ? AND {_LIVE} AND kind = ?", [baby_id, KIND_COMMENT]
+        if before_cursor is not None:
+            at, record_id = before_cursor
+            where += " AND (started_at < ? OR (started_at = ? AND id > ?))"
+            params += [to_us(at), to_us(at), record_id]
+        if before is not None:
+            where += " AND started_at < ?"
+            params.append(to_us(before))
+        if since is not None:
+            where += " AND started_at >= ?"
+            params.append(to_us(since))
+        return self._records(where, params, "started_at DESC, id", limit)
 
     def active_session(self, baby_id: str) -> Record | None:
         return self.latest(baby_id, SESSION_KINDS, ended=False)
