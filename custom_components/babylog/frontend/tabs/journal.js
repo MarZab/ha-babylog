@@ -1,5 +1,5 @@
-// Journal tab: every entry (notes, photos, sleeps, feeds, diapers), newest first,
-// grouped by day, with an add box on top and filter chips. Infinite scroll to
+// Journal tab: entries newest first, grouped by day, with an add box on top and
+// filter chips: notes and photos by default, or all entries, or one kind. Infinite scroll to
 // the oldest entry. Drawing, adding, editing and deleting are the
 // <junior-journal> component's (../journal.js); this tab pages through
 // babylog/entries (pages of 50, `next` cursor) and reloads after a change.
@@ -9,6 +9,7 @@ import "../journal.js";
 
 const PAGE = 50;
 const FILTERS = [
+  { id: "journal", label: "Notes & photos", kinds: ["comment", "photo"], color: C.note },
   { id: "all", label: "All", kinds: null },
   { id: "notes", label: "Notes", kinds: ["comment"], color: C.note },
   { id: "sleep", label: "Sleep", kinds: ["sleep"], color: C.sleep },
@@ -16,7 +17,7 @@ const FILTERS = [
   { id: "diapers", label: "Diapers", kinds: ["diaper"], color: C.wet },
   { id: "photos", label: "Photos", kinds: ["photo"], color: "#6fa8dc" },
 ];
-let FILTER = "all"; // kept while the panel is open
+let FILTER = "journal"; // notes and photos first; kept while the panel is open
 
 class JournalTab extends JuniorTab {
   constructor() {
@@ -122,7 +123,13 @@ class JournalTab extends JuniorTab {
       add: true,
       groups: true,
       link: true,
-      empty: this._entries ? (FILTER === "all" ? "Nothing logged yet. Add the first entry above, or log in the Junior app." : "Nothing of this kind logged yet.") : "",
+      empty: this._entries
+        ? FILTER === "all"
+          ? "Nothing logged yet. Add the first entry above, or log in the Junior app."
+          : FILTER === "journal"
+            ? "No notes or photos yet. Write one above, or drop photos here."
+            : "Nothing of this kind logged yet."
+        : "",
     };
     list.entries = this._entries ?? [];
     if (this._error) foot.innerHTML = `<span class="err">Couldn't load the journal: ${esc(this._error)}</span> <button class="link" data-act="retry">Retry</button>`;
