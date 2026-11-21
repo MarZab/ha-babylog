@@ -135,6 +135,8 @@ def _next_event_attrs(c: Ctx) -> dict[str, Any]:
         "event": _next_event(c)[0],
         "asleep": p.asleep,
         "sleep_kind": p.sleep_kind,
+        # while asleep at night: how likely a waking before the morning is (recent nights)
+        "night_waking_chance": round(p.night_waking_chance, 2) if p.night_waking_chance is not None else None,
         **_band("next_sleep_change", p.sleep),
         **_band("next_feed", p.feed),
         # when the last feed started (a feed and its top-up are one; may still be running)

@@ -77,6 +77,7 @@ class BabyLogEntity(Entity):
             "event",
             "asleep",
             "sleep_kind",
+            "night_waking_chance",
             "last_feed_at",
             "last_feed_ended_at",
             "last_feed_type",

@@ -2,12 +2,19 @@
 
 Everything is a window from recent history, not a single time: each band is
 the 15th/50th/85th percentile of the relevant interval, anchored on the last
-event. Backtested on several months of real logs, the real time lands inside
-it about two times in three, with windows ~1.5 h wide (20–80%: ~55%, ~1.25 h;
-10–90%: ~70%, ~2 h). Baselines
-are rolling (7 days for sleep, 3 days for feeds) because the pattern moves
-quickly at this age, and night hours are learned from the baby's actual bedtime and
-morning wake rather than fixed.
+event. Backtested on six months of real logs, the real time lands inside it
+about two times in three for naps, bedtimes and feeds (feeds 63–69%, windows
+~1–2 h). Baselines are rolling (7 days for naps and feeds, 14 nights for the
+night) because the pattern moves quickly at this age, and night hours are
+learned from the baby's actual bedtime and morning wake rather than fixed.
+
+Asleep at night, the window is one outcome, not a mix: the morning wake by
+default, or the next night waking when most recent nights (newest weighted
+most) had one still to come at this hour. The chance is exposed
+(`night_waking_chance`), as mixing both gave useless 6–10 h windows. Picking
+one caps the night hit rate at 42–66% depending on the month (windows 1–4 h):
+the misses are mostly the less likely outcome happening (the chance is
+well calibrated) and evening false starts, which are unpredictable.
 
 Observations from real logs that shaped this:
 - A feed and a bottle top-up are one feed; sleeps split by < 10 min are one
@@ -17,6 +24,13 @@ Observations from real logs that shaped this:
 - Daytime feeds and naps are largely independent of each other.
 - The baby wakes early (~05:30), is up for an hour or more, then naps; that
   early wake-up ends the night and the nap after it is a day nap.
+- Older, the baby sleeps through most nights (18:30–19:30 to 05:00–06:40)
+  with occasional real wakings, and evening false starts (down for under
+  1.5 h, then back down): those set the bedtime but are not night stretches.
+  Early bedtimes (from the earliest usual one) are the night, not a nap.
+- The morning wake varies by up to 2 h night to night; 14 nights follow a
+  drift earlier better than 7 (whose window was too narrow) or recency
+  weighting of the wake times.
 
 Pure functions over `Record`s so the same code backs the entity attributes,
 the panel's accuracy line and the offline backtest (scripts/backtest.py).
@@ -39,23 +53,36 @@ FEED_MERGE_MIN = 30
 MAX_DAY_WAKE_MIN = 360
 MAX_FEED_GAP_MIN = 600
 SLEEP_DAYS = 7
-FEED_DAYS = 3
+# Nights are learned from longer: there is only one a day, and the morning
+# wake and the chance of a night waking vary a lot from night to night.
+NIGHT_DAYS = 14
+FEED_DAYS = 7
+# How much history predict() needs (callers pass at least this much).
+HISTORY_DAYS = max(SLEEP_DAYS, NIGHT_DAYS, FEED_DAYS) + 2
 MIN_SAMPLES = 5
 MIN_NIGHTS = 3
 
 # Night detection: an evening sleep starts the night if it is long or soon
-# followed by more sleep; the night continues while gaps stay short.
+# followed by more sleep; the night continues while gaps stay short. Short
+# sleeps before the first long one are false starts: they set the bedtime but
+# are not night stretches.
 EVENING_FROM = time(17, 0)
 NIGHT_START_MIN_LEN = 90
 NIGHT_CONTINUE_GAP = 150
 DEFAULT_BEDTIME = 19 * 60 + 30
 DEFAULT_WAKE = 7 * 60
-# How early before the usual bedtime the evening counts as night.
+# How early before the usual bedtime the evening counts as night (a sleep
+# that starts from the earliest usual bedtime on is the night, even earlier).
 BEDTIME_LEAD = 30
 # From early morning on, being up this long ends the night (earlier in the
 # night only gaps of NIGHT_CONTINUE_GAP do).
 MORNING_FROM = 4 * 60 + 30
 MORNING_AWAKE_MIN = 45
+# Asleep at night, predict the morning wake unless at least this share of the
+# recent nights had a waking still to come at this time of night; recent
+# nights count more (a night's weight halves every CHANCE_HALF_LIFE nights).
+NIGHT_WAKING_CHANCE = 0.5
+CHANCE_HALF_LIFE = 2
 
 
 def _min(delta: timedelta) -> float:
@@ -126,6 +153,14 @@ class Night:
     wake: datetime
     stretches: list[float]  # sleep lengths, first one first
     gaps: list[float]  # awake time between them
+    # Night wakings: ends of the stretches after the false starts, but the last.
+    wakings: list[datetime] = field(default_factory=list)
+    false_starts: int = 0  # short sleeps at the start (in stretches and gaps)
+
+    @property
+    def settled(self) -> list[float]:
+        """The stretches after the false starts."""
+        return self.stretches[self.false_starts :]
 
 
 @dataclass
@@ -147,10 +182,15 @@ class NightPattern:
         local = t.astimezone(self.tz)
         return local.hour * 60 + local.minute + local.second / 60
 
-    def is_night(self, t: datetime) -> bool:
-        """Between (usual bedtime - lead) and usual morning wake."""
+    def is_night(self, t: datetime, early: bool = False) -> bool:
+        """Between (usual bedtime - lead) and usual morning wake; `early`:
+        from the earliest usual bedtime on, if that is earlier (for a sleep
+        just starting: an early bedtime is still the night)."""
         m = self.tod(t)
-        start = (self.bed_mid - BEDTIME_LEAD) % 1440
+        start = self.bed_mid - BEDTIME_LEAD
+        if early and self.bedtime:
+            start = min(start, self.bedtime[0])
+        start %= 1440
         end = self.wake_mid % 1440
         return (m >= start or m < end) if start > end else (start <= m < end)
 
@@ -174,7 +214,7 @@ def night_pattern(sleeps: list[Episode], now: datetime, tz: tzinfo) -> NightPatt
     done = [s for s in sleeps if s.end is not None]
     today = now.astimezone(tz).date()
     nights: list[Night] = []
-    for back in range(1, SLEEP_DAYS + 1):
+    for back in range(1, NIGHT_DAYS + 1):
         day = today - timedelta(days=back)
         d0 = datetime.combine(day, time.min, tz)
         evening, late = datetime.combine(day, EVENING_FROM, tz), d0 + timedelta(days=1, hours=2)
@@ -205,25 +245,31 @@ def night_pattern(sleeps: list[Episode], now: datetime, tz: tzinfo) -> NightPatt
                 continue
         if _min(wake - chain[0].start) < 240:
             continue  # not a night
+        false_starts = next((i for i, s in enumerate(chain) if s.minutes >= NIGHT_START_MIN_LEN), 0)
         nights.append(
             Night(
                 bed=chain[0].start,
                 wake=wake,
                 stretches=[s.minutes for s in chain],
                 gaps=[_min(b.start - a.end) for a, b in zip(chain, chain[1:])],
+                wakings=[s.end for s in chain[false_starts:-1]],
+                false_starts=false_starts,
             )
         )
 
     beds = [_local_min(n.bed, tz) + (1440 if _local_min(n.bed, tz) < 12 * 60 else 0) for n in nights]
     wakes = [_local_min(n.wake, tz) for n in nights]
     enough = len(nights) >= MIN_NIGHTS
-    q = lambda xs: quantiles(xs) if len(xs) >= MIN_SAMPLES else _small_quantiles(xs)  # noqa: E731
     return NightPattern(
         tz=tz,
         nights=nights,
-        bedtime=q(beds) if enough else None,
-        wake=q(wakes) if enough else None,
+        bedtime=_q(beds) if enough else None,
+        wake=_q(wakes) if enough else None,
     )
+
+
+def _q(xs: list[float]) -> tuple[float, float, float] | None:
+    return quantiles(xs) if len(xs) >= MIN_SAMPLES else _small_quantiles(xs)
 
 
 def _small_quantiles(xs: list[float]) -> tuple[float, float, float] | None:
@@ -287,6 +333,8 @@ class Prediction:
     last_feed: Episode | None = None  # may still be running
     last_nap: Episode | None = None
     last_night: Night | None = None
+    # Asleep at night: share of recent nights with a waking still to come.
+    night_waking_chance: float | None = None
 
     def sleep_attrs(self) -> dict[str, Any]:
         prefix = "wake" if self.asleep else "next_sleep"
@@ -295,6 +343,8 @@ class Prediction:
             "morning_wake": _clock(self.pattern.wake_mid) if self.pattern.wake else None,
             f"{prefix}_kind": self.sleep_kind,
         }
+        if self.night_waking_chance is not None:
+            attrs["night_waking_chance"] = round(self.night_waking_chance, 2)
         if self.sleep:
             attrs.update(self.sleep.as_attrs(prefix))
         return attrs
@@ -316,6 +366,7 @@ class Prediction:
         return {
             "asleep": self.asleep,
             "sleep_kind": self.sleep_kind,
+            "night_waking_chance": self.night_waking_chance,
             "sleep": band(self.sleep),
             "feed": band(self.feed),
             "bedtime": _clock(self.pattern.bed_mid) if self.pattern.bedtime else None,
@@ -330,7 +381,7 @@ def _since(eps: list[Episode], now: datetime, days: int) -> list[Episode]:
 
 def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
     """`records`: one baby's live records as of `now` (active sessions have no end)."""
-    horizon = now - timedelta(days=SLEEP_DAYS + 2)
+    horizon = now - timedelta(days=HISTORY_DAYS)
     records = [r for r in records if r.started_at >= horizon or r.ended_at is None]
     sleeps = episodes(records, [KIND_SLEEP], SLEEP_MERGE_MIN)
     feeds = episodes(records, [KIND_FEEDING, KIND_BOTTLE], FEED_MERGE_MIN)
@@ -344,14 +395,16 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
         for a, b in zip(recent_sleeps, recent_sleeps[1:])
         if (not pattern.is_night(a.end) or a.end in night_ends) and 0 < (g := _min(b.start - a.end)) <= MAX_DAY_WAKE_MIN
     ]
-    first_stretch = [n.stretches[0] for n in pattern.nights]
-    later_stretch = [x for n in pattern.nights for x in n.stretches[1:]]
+    # Only stretches that ended in a night waking (not the morning wake).
+    first_stretch = [n.settled[0] for n in pattern.nights if len(n.settled) > 1]
+    later_stretch = [x for n in pattern.nights for x in n.settled[1:-1]]
     night_gaps = [g for n in pattern.nights for g in n.gaps if g > 0]
 
     active = sleeps[-1] if sleeps and sleeps[-1].end is None else None
     last_done = next((s for s in reversed(sleeps) if s.end is not None), None)
     sleep_band: Band | None = None
     kind: str | None = None
+    waking_chance: float | None = None
 
     def morning_band(start: datetime) -> Band | None:
         if not pattern.wake:
@@ -361,21 +414,20 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
         return Band.time_of_day(pattern, day, pattern.wake, f"morning wake, last {len(pattern.nights)} nights")
 
     if active is not None:
-        if pattern.is_night(active.start):
-            # First stretch of the night: the baby was up for the day (or long enough) before.
-            first = (
-                last_done is None
-                or not pattern.is_night(last_done.end)
-                or _min(active.start - last_done.end) >= NIGHT_CONTINUE_GAP
-            )
-            dist = quantiles(first_stretch if first else later_stretch) or quantiles(first_stretch + later_stretch)
-            label = "first night stretch" if first else "night stretch"
+        if pattern.is_night(active.start, early=True):
+            first = _first_stretch(recent_sleeps, active, pattern)
+            waking_chance = _waking_chance(pattern, active.start, first)
+            chance = f"woke in the night in {waking_chance:.0%} of recent nights" if waking_chance is not None else ""
             kind = "night"
-            if dist:
-                sleep_band = Band.after(active.start, dist, f"{label}, last {len(pattern.nights)} nights")
             morning = morning_band(active.start)
+            dist = _q(first_stretch if first else later_stretch) or _q(first_stretch + later_stretch)
+            if dist and (morning is None or (waking_chance or 0) >= NIGHT_WAKING_CHANCE):
+                label = "first night stretch" if first else "night stretch"
+                sleep_band = Band.after(active.start, dist, f"{label} before a waking, last {len(pattern.nights)} nights")
             if morning and (sleep_band is None or sleep_band.likely >= morning.earliest):
                 sleep_band, kind = morning, "morning"
+            if sleep_band and chance:
+                sleep_band.basis += f"; {chance}"
         else:
             kind = "nap"
             if q := quantiles(day_naps):
@@ -447,7 +499,40 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
         last_feed=feeds[-1] if feeds else None,
         last_nap=last_nap(sleeps, pattern),
         last_night=max(pattern.nights, key=lambda n: n.wake, default=None),
+        night_waking_chance=waking_chance,
     )
+
+
+def _waking_chance(pattern: NightPattern, start: datetime, first: bool) -> float | None:
+    """Share of the recent nights (newest weighted most) with a night waking
+    still to come: any waking for the first stretch, else one later in the
+    night than `start`."""
+    if not pattern.nights:
+        return None
+    later = lambda t: pattern.tod(t) + (1440 if pattern.tod(t) < 12 * 60 else 0)  # noqa: E731
+    woke = total = 0.0
+    for age, n in enumerate(pattern.nights):  # newest first
+        w = 0.5 ** (age / CHANCE_HALF_LIFE)
+        total += w
+        if any(first or later(t) > later(start) for t in n.wakings):
+            woke += w
+    return woke / total
+
+
+def _first_stretch(done: list[Episode], active: Episode, pattern: NightPattern) -> bool:
+    """Is `active` the first long stretch of the night? Yes unless a long
+    sleep came before it tonight (the night goes back through short gaps);
+    evening false starts don't count."""
+    t = active.start
+    for s in reversed(done):
+        if s.end > t:
+            continue
+        if not pattern.is_night(s.end) or _min(t - s.end) >= NIGHT_CONTINUE_GAP:
+            return True
+        if s.minutes >= NIGHT_START_MIN_LEN:
+            return False
+        t = s.start
+    return True
 
 
 def last_nap(sleeps: list[Episode], pattern: NightPattern) -> Episode | None:
@@ -521,7 +606,7 @@ def forecast(
     """
     start = now - timedelta(hours=past_hours)
     end = now + timedelta(hours=hours)
-    horizon = now - timedelta(days=SLEEP_DAYS + 2)
+    horizon = now - timedelta(days=HISTORY_DAYS)
     recs = [r for r in records if r.started_at >= horizon or r.ended_at is None]
     past = _past(recs, start, now)
     first = predict(recs, now, tz)
@@ -626,7 +711,7 @@ def backtest(records: list[Record], now: datetime, tz: tzinfo, days: int = 7) ->
     time landed inside the window and the typical error of the likely time."""
     start = now - timedelta(days=days)
     history = as_of(
-        [r for r in records if r.started_at >= start - timedelta(days=SLEEP_DAYS + 2)], now
+        [r for r in records if r.started_at >= start - timedelta(days=HISTORY_DAYS)], now
     )
     sleeps = episodes(history, [KIND_SLEEP], SLEEP_MERGE_MIN)
     feeds = episodes(history, [KIND_FEEDING, KIND_BOTTLE], FEED_MERGE_MIN)

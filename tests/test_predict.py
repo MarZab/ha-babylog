@@ -62,3 +62,104 @@ def test_night_stretches_are_not_naps() -> None:
     assert p.last_nap.end == DAY0 + timedelta(days=5, hours=14, minutes=30)
     # Tonight isn't over yet: the last night is the one that ended yesterday morning.
     assert p.last_night.wake == DAY0 + timedelta(days=5, hours=6)
+
+
+# MARK: sleeping through
+
+BEDTIMES = [(18, 5), (19, 20), (19, 30), (19, 40), (19, 25), (18, 10), (19, 35)]  # by night, cycling
+LAST = 16  # the night being predicted starts on DAY0 + 16 (down at 19:30)
+
+
+def sleep_through(
+    until: datetime,
+    wakings: set[int] = frozenset(),
+    false_starts: set[int] = frozenset(),
+    bedtime: tuple[int, int] | None = None,
+) -> list[Record]:
+    """Naps 09:00-10:00 and 13:00-14:30, feeds at 06, 09, 12, 15, 18; every
+    night down at BEDTIMES and asleep until 06:00, except: on `wakings` nights
+    up 6h30 after going down for 30 min (fed); on `false_starts` nights down
+    an hour early for 40 min first. `bedtime` overrides the last night's."""
+    out: list[Record] = []
+    for d in range(LAST + 1):
+        day = DAY0 + timedelta(days=d)
+        h = lambda hours, minutes=0: day + timedelta(hours=hours, minutes=minutes)  # noqa: E731
+        out += [rec(len(out), "sleep", h(9), h(10)), rec(len(out) + 1, "sleep", h(13), h(14, 30))]
+        for hour in (6, 9, 12, 15, 18):
+            out.append(rec(len(out), "feeding", h(hour), h(hour, 20), right_breast=True))
+        down = bed(d, bedtime if d == LAST else None)
+        morning = h(24 + 6)
+        if d in false_starts:
+            out.append(rec(len(out), "sleep", down - timedelta(hours=1), down - timedelta(minutes=20)))
+        if d in wakings:
+            up = down + timedelta(hours=6, minutes=30)
+            out += [
+                rec(len(out), "sleep", down, up),
+                rec(len(out) + 1, "feeding", up + timedelta(minutes=5), up + timedelta(minutes=20), left_breast=True),
+                rec(len(out) + 2, "sleep", up + timedelta(minutes=30), morning),
+            ]
+        else:
+            out.append(rec(len(out), "sleep", down, morning))
+    return as_of(out, until)
+
+
+def bed(night: int, bedtime: tuple[int, int] | None = None) -> datetime:
+    hours, minutes = bedtime or BEDTIMES[night % len(BEDTIMES)]
+    return DAY0 + timedelta(days=night, hours=hours, minutes=minutes)
+
+
+def last_bed(bedtime: tuple[int, int] | None = None) -> datetime:
+    return bed(LAST, bedtime)
+
+
+def test_sleeping_through_predicts_the_morning() -> None:
+    """Two wakings and a false start in two weeks: the morning wake, with the waking chance."""
+    now = last_bed() + timedelta(minutes=1)
+    p = predict(sleep_through(now, wakings={5, 11}, false_starts={8}), now, UTC)
+    assert p.asleep and p.sleep_kind == "morning"
+    assert p.sleep.contains(DAY0 + timedelta(days=LAST + 1, hours=6))
+    assert p.sleep.latest - p.sleep.earliest <= timedelta(hours=1)
+    assert p.night_waking_chance < 0.5
+    assert "woke in the night in" in p.sleep.basis
+    assert p.feed.basis.startswith("on waking")
+    assert p.sleep_attrs()["night_waking_chance"] == round(p.night_waking_chance, 2)
+
+
+def test_false_start_sets_bedtime_but_is_not_a_stretch() -> None:
+    now = last_bed() + timedelta(minutes=1)
+    p = predict(sleep_through(now, false_starts={LAST - 2}), now, UTC)
+    down = bed(LAST - 2)
+    night = next(n for n in p.pattern.nights if n.bed.date() == down.date())
+    assert night.bed == down - timedelta(hours=1)
+    assert night.false_starts == 1 and night.settled == [night.stretches[1]]
+    assert night.wakings == []  # waking from the false start isn't a night waking
+
+
+def test_back_down_after_a_false_start_is_the_first_stretch() -> None:
+    """Down again after tonight's false start: still the whole night ahead."""
+    now = last_bed() + timedelta(minutes=1)
+    p = predict(sleep_through(now, wakings={15, 14, 13, 12, 11}, false_starts={LAST}), now, UTC)
+    assert p.sleep_kind == "night"
+    assert p.sleep.contains(last_bed() + timedelta(hours=6, minutes=30))
+    assert "first night stretch" in p.sleep.basis
+
+
+def test_waking_most_nights_predicts_the_waking() -> None:
+    wakings = set(range(LAST)) - {4, 10}
+    now = last_bed() + timedelta(minutes=1)
+    p = predict(sleep_through(now, wakings=wakings), now, UTC)
+    assert p.sleep_kind == "night" and p.night_waking_chance > 0.5
+    assert p.sleep.contains(last_bed() + timedelta(hours=6, minutes=30))
+    assert p.sleep.latest < DAY0 + timedelta(days=LAST + 1, hours=5)  # not stretched to the morning
+    # Back asleep after the waking: no more wakings that late, so the morning.
+    now = last_bed() + timedelta(hours=7, minutes=1)
+    p = predict(sleep_through(now, wakings=wakings | {LAST}), now, UTC)
+    assert p.asleep and p.sleep_kind == "morning"
+    assert p.night_waking_chance == 0
+
+
+def test_early_bedtime_is_the_night_not_a_nap() -> None:
+    bedtime = (18, 15)  # earlier than most, but within the usual range
+    now = last_bed(bedtime) + timedelta(minutes=1)
+    p = predict(sleep_through(now, bedtime=bedtime), now, UTC)
+    assert p.asleep and p.sleep_kind == "morning"

@@ -43,7 +43,7 @@ from .const import (
     SESSION_KINDS,
 )
 from .db import FIELDS, Database, Transaction, to_us
-from .predict import SLEEP_DAYS, Prediction, predict
+from .predict import HISTORY_DAYS, Prediction, predict
 from .record import Record, as_utc
 from .totals import BASELINE_DAYS, today_totals
 
@@ -53,7 +53,7 @@ _LOGGER = logging.getLogger(__name__)
 
 FEED_KINDS = (KIND_FEEDING, KIND_BOTTLE)
 # What the prediction looks back on (predict.py drops anything older).
-PREDICT_DAYS = SLEEP_DAYS + 2
+PREDICT_DAYS = HISTORY_DAYS
 
 _LIVE = "deleted_at IS NULL"
 _SESSIONS = "kind IN ({})".format(", ".join(f"'{k}'" for k in SESSION_KINDS))
