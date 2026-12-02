@@ -202,5 +202,38 @@
         "replace": "Replace — make this baby match the file"
       }
     }
+  },
+  "exceptions": {
+    "baby_id_required": {
+      "message": "baby_id is required (known: {known})"
+    },
+    "unknown_baby": {
+      "message": "Unknown baby_id: {baby_id}"
+    },
+    "invalid_backup": {
+      "message": "Not a valid Junior backup: {error}"
+    },
+    "no_babies": {
+      "message": "No babies yet: sync from the app first"
+    },
+    "no_url": {
+      "message": "Home Assistant doesn't know its own URL. Set one under Settings → System → Network."
+    },
+    "database": {
+      "message": "Can't open the baby log database: {error}"
+    },
+    "database_closed": {
+      "message": "{name} is closed; reload the integration."
+    },
+    "frontend_missing": {
+      "message": "The panel is missing ({module}): reinstall the integration."
+    }
+  },
+  "system_health": {
+    "info": {
+      "version": "Version",
+      "database_schema": "Database schema",
+      "database_size": "Database size"
+    }
   }
 }

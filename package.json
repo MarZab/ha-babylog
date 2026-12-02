@@ -1,0 +1,16 @@
+{
+  "name": "babylog-frontend",
+  "private": true,
+  "type": "module",
+  "description": "The Junior Baby Log panel (from ha-component-kit: mise run frontend:build, frontend:test)",
+  "dependencies": {
+    "lit": "^3.3.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "happy-dom": "^21.0.4",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

@@ -21,7 +21,9 @@ BASELINE_DAYS = 14
 
 
 def milk_between(records: Iterable[Record], start: datetime, end: datetime) -> int:
-    return sum(r.amount_ml or 0 for r in records if r.kind == KIND_BOTTLE and start <= r.started_at < end)
+    return sum(
+        r.amount_ml or 0 for r in records if r.kind == KIND_BOTTLE and start <= r.started_at < end
+    )
 
 
 def sleep_between(records: Iterable[Record], start: datetime, end: datetime) -> float:
@@ -29,7 +31,10 @@ def sleep_between(records: Iterable[Record], start: datetime, end: datetime) -> 
     spans = sorted(
         (max(r.started_at, start), min(r.ended_at, end))
         for r in records
-        if r.kind == KIND_SLEEP and r.ended_at is not None and r.ended_at > start and r.started_at < end
+        if r.kind == KIND_SLEEP
+        and r.ended_at is not None
+        and r.ended_at > start
+        and r.started_at < end
     )
     total, reach = timedelta(), start
     for a, b in spans:
@@ -46,7 +51,9 @@ def pct(today: float, baseline: list[float]) -> int | None:
     return round(100 * today / avg)
 
 
-def baseline_days(records: list[Record], before: date, tz: tzinfo) -> list[tuple[datetime, datetime]]:
+def baseline_days(
+    records: list[Record], before: date, tz: tzinfo
+) -> list[tuple[datetime, datetime]]:
     """The (up to) BASELINE_DAYS local days before `before` that have any entries."""
     days = []
     for back in range(1, BASELINE_DAYS + 1):
@@ -66,7 +73,9 @@ def today_totals(records: list[Record], today: date, tz: tzinfo) -> dict[str, di
 
     milk_today = milk_between(records, start, end)
     sleep_today = sleep_between(records, start, end)
-    feeds_today = sum(1 for r in records if r.kind in (KIND_FEEDING, KIND_BOTTLE) and start <= r.started_at < end)
+    feeds_today = sum(
+        1 for r in records if r.kind in (KIND_FEEDING, KIND_BOTTLE) and start <= r.started_at < end
+    )
     return {
         "feeding": {
             "milk_today_ml": milk_today,
@@ -75,6 +84,8 @@ def today_totals(records: list[Record], today: date, tz: tzinfo) -> dict[str, di
         },
         "sleeping": {
             "sleep_today_min": round(sleep_today),
-            "sleep_today_pct": pct(sleep_today, [sleep_between(records, a, b) for a, b in past_days]),
+            "sleep_today_pct": pct(
+                sleep_today, [sleep_between(records, a, b) for a, b in past_days]
+            ),
         },
     }

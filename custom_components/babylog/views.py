@@ -15,7 +15,6 @@ import json
 from typing import Any
 
 from aiohttp import web
-
 from homeassistant.components.http import KEY_HASS, HomeAssistantView
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
@@ -73,7 +72,8 @@ class BabyLogPhotoUploadView(HomeAssistantView):
     Either multipart form data (`file`, and optional `baby_id`, `at`, `caption`,
     `id`, `default_at`) or the raw image as the body with those as query
     parameters. Times without a zone are Home Assistant's local time; without
-    `at` the photo's EXIF time, else `default_at`, else now. Returns the entry (as babylog/entries does)."""
+    `at` the photo's EXIF time, else `default_at`, else now. Returns the entry (as
+    babylog/entries does)."""
 
     url = "/api/babylog/photo"
     name = "api:babylog:photo:upload"
@@ -90,7 +90,9 @@ class BabyLogPhotoUploadView(HomeAssistantView):
                     content_type = part.headers.get("Content-Type", "")
                     data = await part.read(decode=False)
                     if len(data) > photos.MAX_BYTES:
-                        return self.json_message("The photo is too large.", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                        return self.json_message(
+                            "The photo is too large.", HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+                        )
                 elif part.name:
                     fields[part.name] = await part.text()
         else:
@@ -98,7 +100,9 @@ class BabyLogPhotoUploadView(HomeAssistantView):
         return await upload(hass, data, content_type, fields, self.json, self.json_message)
 
 
-async def upload(hass: HomeAssistant, data: bytes, content_type: str, fields: dict[str, Any], ok: Any, fail: Any) -> web.Response:
+async def upload(
+    hass: HomeAssistant, data: bytes, content_type: str, fields: dict[str, Any], ok: Any, fail: Any
+) -> web.Response:
     """Shared by the HTTP view and the pairing webhook."""
     try:
         store = get_store(hass)
@@ -109,10 +113,24 @@ async def upload(hass: HomeAssistant, data: bytes, content_type: str, fields: di
                 parsed = dt_util.parse_datetime(str(fields[key]))
                 if parsed is None:
                     return fail(f"{key}: not a date and time", HTTPStatus.BAD_REQUEST)
-                times[key] = parsed if parsed.tzinfo else parsed.replace(tzinfo=dt_util.get_default_time_zone())
-        modified = dt_util.parse_datetime(str(fields["modified_at"])) if fields.get("modified_at") else None
+                times[key] = (
+                    parsed
+                    if parsed.tzinfo
+                    else parsed.replace(tzinfo=dt_util.get_default_time_zone())
+                )
+        modified = (
+            dt_util.parse_datetime(str(fields["modified_at"]))
+            if fields.get("modified_at")
+            else None
+        )
         record, photo = await store.async_add_photo(
-            baby_id, data, content_type, times.get("at"), fields.get("caption"), fields.get("id") or None, modified,
+            baby_id,
+            data,
+            content_type,
+            times.get("at"),
+            fields.get("caption"),
+            fields.get("id") or None,
+            modified,
             times.get("default_at"),
         )
     except ServiceValidationError as err:
@@ -158,7 +176,9 @@ async def download(hass: HomeAssistant, record_id: str, size: str | None) -> web
     thumb = size == "thumb" and photo["thumb"]
     path = base / (photo["thumb"] if thumb else photo["file"])
     if not await hass.async_add_executor_job(path.is_file):
-        return web.json_response({"message": "The photo's file is missing"}, status=HTTPStatus.NOT_FOUND)
+        return web.json_response(
+            {"message": "The photo's file is missing"}, status=HTTPStatus.NOT_FOUND
+        )
     return web.FileResponse(
         path,
         headers={

@@ -8,8 +8,6 @@ import logging
 from pathlib import Path
 from typing import Any
 
-import voluptuous as vol
-
 from homeassistant.components.file_upload import process_uploaded_file
 from homeassistant.config_entries import (
     ConfigEntry,
@@ -31,6 +29,7 @@ from homeassistant.helpers.selector import (
     SelectSelectorConfig,
     SelectSelectorMode,
 )
+import voluptuous as vol
 
 from .const import DOMAIN
 from .pairing import app_link, async_pairing_url, async_reset_pairing
@@ -45,9 +44,7 @@ BABY_AUTO = "auto"
 class BabyLogConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             return self.async_create_entry(title="Junior Baby Log", data={})
         return self.async_show_form(step_id="user")
@@ -61,18 +58,14 @@ class BabyLogConfigFlow(ConfigFlow, domain=DOMAIN):
 class BabyLogOptionsFlow(OptionsFlow):
     """Settings → Devices & services → Junior Baby Log → Configure."""
 
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if self.config_entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="not_loaded")
         return self.async_show_menu(
             step_id="init", menu_options=["pair", "import_backup", "reset_pairing"]
         )
 
-    async def async_step_pair(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_pair(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """QR code + link for the app. Scanning with the iPhone camera opens
         Junior and pairs it."""
         if user_input is not None:
@@ -88,7 +81,9 @@ class BabyLogOptionsFlow(OptionsFlow):
                 {
                     vol.Optional("qr"): QrCodeSelector(
                         QrCodeSelectorConfig(
-                            data=link, scale=6, error_correction_level=QrErrorCorrectionLevel.QUARTILE
+                            data=link,
+                            scale=6,
+                            error_correction_level=QrErrorCorrectionLevel.QUARTILE,
                         )
                     )
                 }

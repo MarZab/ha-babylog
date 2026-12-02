@@ -136,7 +136,9 @@ def _next_event_attrs(c: Ctx) -> dict[str, Any]:
         "asleep": p.asleep,
         "sleep_kind": p.sleep_kind,
         # while asleep at night: how likely a waking before the morning is (recent nights)
-        "night_waking_chance": round(p.night_waking_chance, 2) if p.night_waking_chance is not None else None,
+        "night_waking_chance": round(p.night_waking_chance, 2)
+        if p.night_waking_chance is not None
+        else None,
         **_band("next_sleep_change", p.sleep),
         **_band("next_feed", p.feed),
         # when the last feed started (a feed and its top-up are one; may still be running)
@@ -144,7 +146,9 @@ def _next_event_attrs(c: Ctx) -> dict[str, Any]:
         "last_feed_ended_at": _iso(feed.end) if feed else None,
         "last_feed_minutes": round(feed.minutes) if feed and feed.minutes is not None else None,
         "last_feed_type": _episode_feed_type(feed) if feed else None,
-        "last_feed_amount_ml": (sum(r.amount_ml or 0 for r in feed.records if r.kind == KIND_BOTTLE) or None)
+        "last_feed_amount_ml": (
+            sum(r.amount_ml or 0 for r in feed.records if r.kind == KIND_BOTTLE) or None
+        )
         if feed
         else None,
         # when the baby woke from the last nap

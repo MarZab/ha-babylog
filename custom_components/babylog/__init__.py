@@ -8,11 +8,6 @@ picks the records up.
 
 from __future__ import annotations
 
-from hashlib import sha1
-from pathlib import Path
-
-from homeassistant.components import frontend, panel_custom
-from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
@@ -24,13 +19,15 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util.hass_dict import HassKey
 
-from .const import BINARY_SENSOR_KEYS, DOMAIN, PANEL_URL_PATH, SENSOR_KEYS, STATIC_URL
+from . import websocket_api
+from ._kit.panel import Panel, async_register_panel, async_remove_panel, async_serve_frontend
+from .const import BINARY_SENSOR_KEYS, DOMAIN, PANEL_URL_PATH, SENSOR_KEYS
+from .db import DatabaseError
 from .entity import device_identifier
 from .pairing import async_setup_pairing
 from .services import async_register_services
-from . import websocket_api
-from .db import DatabaseError
 from .store import BabyLogStore
 from .views import BabyLogBackupView, BabyLogPhotoUploadView, BabyLogPhotoView
 
@@ -41,17 +38,18 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 type BabyLogConfigEntry = ConfigEntry[BabyLogStore]
 
 
-FRONTEND_DIR = Path(__file__).parent / "frontend"
-
-
-def _frontend_digest() -> str:
-    """Hash of every frontend file: the panel and its modules (tabs, common)
-    are served under it, so a new version never mixes with cached old ones."""
-    digest = sha1()
-    for path in sorted(FRONTEND_DIR.rglob("*.js")):
-        digest.update(path.relative_to(FRONTEND_DIR).as_posix().encode())
-        digest.update(path.read_bytes())
-    return digest.hexdigest()[:10]
+# The sidebar panel. Its files are served once per run, under a version and (for links that must
+# stay the same) at babylog_static itself. It stays registered across a reload of the entry; it
+# goes when the entry is disabled or removed.
+PANEL = Panel(
+    domain=DOMAIN,
+    element="junior-panel",
+    title="Junior",
+    icon="mdi:baby-face-outline",
+    url_path=PANEL_URL_PATH,
+    unversioned=True,
+)
+DATA_FRONTEND_VERSION: HassKey[str] = HassKey(f"{DOMAIN}_frontend_version")
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -60,15 +58,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.http.register_view(BabyLogBackupView())
     hass.http.register_view(BabyLogPhotoUploadView())
     hass.http.register_view(BabyLogPhotoView())
-    digest = await hass.async_add_executor_job(_frontend_digest)
-    hass.data[f"{DOMAIN}_frontend"] = f"{STATIC_URL}/{digest}"
-    await hass.http.async_register_static_paths(
-        [
-            # Versioned: safe to cache; relative imports stay in the same version.
-            StaticPathConfig(f"{STATIC_URL}/{digest}", str(FRONTEND_DIR), cache_headers=True),
-            StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=False),
-        ]
-    )
+    hass.data[DATA_FRONTEND_VERSION] = await async_serve_frontend(hass, PANEL)
     return True
 
 
@@ -77,7 +67,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyLogConfigEntry) -> b
     try:
         await store.async_open()
     except DatabaseError as err:
-        raise ConfigEntryError(f"Can't open the baby log database: {err}") from err
+        raise ConfigEntryError(
+            translation_domain=DOMAIN,
+            translation_key="database",
+            translation_placeholders={"error": str(err)},
+        ) from err
     entry.runtime_data = store
     entry.async_on_unload(store.async_close)
 
@@ -101,16 +95,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyLogConfigEntry) -> b
     await async_setup_pairing(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    panel_url = f"{hass.data[f'{DOMAIN}_frontend']}/junior-panel.js"
-    await panel_custom.async_register_panel(
-        hass,
-        frontend_url_path=PANEL_URL_PATH,
-        webcomponent_name="junior-panel",
-        module_url=panel_url,
-        sidebar_title="Junior",
-        sidebar_icon="mdi:baby-face-outline",
-        require_admin=False,
-    )
+    await async_register_panel(hass, PANEL, hass.data[DATA_FRONTEND_VERSION])
     return True
 
 
@@ -130,5 +115,12 @@ def _remove_retired_entities(hass: HomeAssistant, entry: BabyLogConfigEntry) -> 
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: BabyLogConfigEntry) -> bool:
-    frontend.async_remove_panel(hass, PANEL_URL_PATH)
+    # A reload keeps the panel (see PANEL); disabling the entry takes it away. Home Assistant sets
+    # disabled_by before it unloads the entry.
+    if entry.disabled_by:
+        async_remove_panel(hass, PANEL)
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    async_remove_panel(hass, PANEL)

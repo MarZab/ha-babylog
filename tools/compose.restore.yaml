@@ -1,0 +1,11 @@
+# For `mise run e2e -- --backup` (added to tools/kit/compose.yaml by tools/tasks/e2e): a restore
+# empties /config, which fails on the template's bind mounts. This keeps /config a plain volume;
+# e2e.py copies the configuration and the integration into it. A later dev:up goes back to the
+# template's mounts.
+services:
+  homeassistant:
+    volumes: !reset
+      - ha-restore-config:/config
+
+volumes:
+  ha-restore-config:

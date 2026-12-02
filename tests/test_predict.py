@@ -12,7 +12,15 @@ NOW = DAY0 + timedelta(days=6, hours=16)  # 16:00 on the 7th day
 
 
 def rec(n: int, kind: str, start: datetime, end: datetime | None, **fields) -> Record:
-    return Record(id=f"R{n}", baby_id="b", kind=kind, started_at=start, ended_at=end, modified_at=start, **fields)
+    return Record(
+        id=f"R{n}",
+        baby_id="b",
+        kind=kind,
+        started_at=start,
+        ended_at=end,
+        modified_at=start,
+        **fields,
+    )
 
 
 def days(until: datetime = NOW) -> list[Record]:
@@ -29,7 +37,7 @@ def days(until: datetime = NOW) -> list[Record]:
             rec(len(out) + 3, "sleep", h(9, 10), h(10)),
             rec(len(out) + 4, "sleep", h(13), h(14, 30)),
         ]
-        for i, hour in enumerate((6, 9, 12, 15, 18)):
+        for hour in (6, 9, 12, 15, 18):
             out.append(rec(len(out), "feeding", h(hour), h(hour, 20), right_breast=True))
             if hour == 15:
                 out.append(rec(len(out), "bottle", h(hour, 25), h(hour, 35), amount_ml=60))
@@ -45,20 +53,26 @@ def test_last_feed_nap_and_night() -> None:
     assert p.last_feed.end == today + timedelta(hours=15, minutes=35)
     assert {r.kind for r in p.last_feed.records} == {"feeding", "bottle"}
 
-    assert (p.last_nap.start, p.last_nap.end) == (today + timedelta(hours=13), today + timedelta(hours=14, minutes=30))
+    assert (p.last_nap.start, p.last_nap.end) == (
+        today + timedelta(hours=13),
+        today + timedelta(hours=14, minutes=30),
+    )
 
     assert p.last_night.wake == today + timedelta(hours=6)
     assert p.last_night.bed == today - timedelta(hours=4, minutes=30)
     assert len(p.last_night.gaps) == 1
 
-    assert p.feed and p.sleep and not p.asleep
+    assert p.feed
+    assert p.sleep
+    assert not p.asleep
 
 
 def test_night_stretches_are_not_naps() -> None:
     """At 02:00 the baby is back asleep after the night feed: the last nap is still yesterday's."""
     now = DAY0 + timedelta(days=6, hours=2)
     p = predict(days(now), now, UTC)
-    assert p.asleep and p.sleep_kind in ("night", "morning")
+    assert p.asleep
+    assert p.sleep_kind in ("night", "morning")
     assert p.last_nap.end == DAY0 + timedelta(days=5, hours=14, minutes=30)
     # Tonight isn't over yet: the last night is the one that ended yesterday morning.
     assert p.last_night.wake == DAY0 + timedelta(days=5, hours=6)
@@ -66,7 +80,15 @@ def test_night_stretches_are_not_naps() -> None:
 
 # MARK: sleeping through
 
-BEDTIMES = [(18, 5), (19, 20), (19, 30), (19, 40), (19, 25), (18, 10), (19, 35)]  # by night, cycling
+BEDTIMES = [
+    (18, 5),
+    (19, 20),
+    (19, 30),
+    (19, 40),
+    (19, 25),
+    (18, 10),
+    (19, 35),
+]  # by night, cycling
 LAST = 16  # the night being predicted starts on DAY0 + 16 (down at 19:30)
 
 
@@ -83,19 +105,27 @@ def sleep_through(
     out: list[Record] = []
     for d in range(LAST + 1):
         day = DAY0 + timedelta(days=d)
-        h = lambda hours, minutes=0: day + timedelta(hours=hours, minutes=minutes)  # noqa: E731
+        h = lambda hours, minutes=0, base=day: base + timedelta(hours=hours, minutes=minutes)  # noqa: E731
         out += [rec(len(out), "sleep", h(9), h(10)), rec(len(out) + 1, "sleep", h(13), h(14, 30))]
         for hour in (6, 9, 12, 15, 18):
             out.append(rec(len(out), "feeding", h(hour), h(hour, 20), right_breast=True))
         down = bed(d, bedtime if d == LAST else None)
         morning = h(24 + 6)
         if d in false_starts:
-            out.append(rec(len(out), "sleep", down - timedelta(hours=1), down - timedelta(minutes=20)))
+            out.append(
+                rec(len(out), "sleep", down - timedelta(hours=1), down - timedelta(minutes=20))
+            )
         if d in wakings:
             up = down + timedelta(hours=6, minutes=30)
             out += [
                 rec(len(out), "sleep", down, up),
-                rec(len(out) + 1, "feeding", up + timedelta(minutes=5), up + timedelta(minutes=20), left_breast=True),
+                rec(
+                    len(out) + 1,
+                    "feeding",
+                    up + timedelta(minutes=5),
+                    up + timedelta(minutes=20),
+                    left_breast=True,
+                ),
                 rec(len(out) + 2, "sleep", up + timedelta(minutes=30), morning),
             ]
         else:
@@ -116,7 +146,8 @@ def test_sleeping_through_predicts_the_morning() -> None:
     """Two wakings and a false start in two weeks: the morning wake, with the waking chance."""
     now = last_bed() + timedelta(minutes=1)
     p = predict(sleep_through(now, wakings={5, 11}, false_starts={8}), now, UTC)
-    assert p.asleep and p.sleep_kind == "morning"
+    assert p.asleep
+    assert p.sleep_kind == "morning"
     assert p.sleep.contains(DAY0 + timedelta(days=LAST + 1, hours=6))
     assert p.sleep.latest - p.sleep.earliest <= timedelta(hours=1)
     assert p.night_waking_chance < 0.5
@@ -131,7 +162,8 @@ def test_false_start_sets_bedtime_but_is_not_a_stretch() -> None:
     down = bed(LAST - 2)
     night = next(n for n in p.pattern.nights if n.bed.date() == down.date())
     assert night.bed == down - timedelta(hours=1)
-    assert night.false_starts == 1 and night.settled == [night.stretches[1]]
+    assert night.false_starts == 1
+    assert night.settled == [night.stretches[1]]
     assert night.wakings == []  # waking from the false start isn't a night waking
 
 
@@ -148,13 +180,15 @@ def test_waking_most_nights_predicts_the_waking() -> None:
     wakings = set(range(LAST)) - {4, 10}
     now = last_bed() + timedelta(minutes=1)
     p = predict(sleep_through(now, wakings=wakings), now, UTC)
-    assert p.sleep_kind == "night" and p.night_waking_chance > 0.5
+    assert p.sleep_kind == "night"
+    assert p.night_waking_chance > 0.5
     assert p.sleep.contains(last_bed() + timedelta(hours=6, minutes=30))
     assert p.sleep.latest < DAY0 + timedelta(days=LAST + 1, hours=5)  # not stretched to the morning
     # Back asleep after the waking: no more wakings that late, so the morning.
     now = last_bed() + timedelta(hours=7, minutes=1)
     p = predict(sleep_through(now, wakings=wakings | {LAST}), now, UTC)
-    assert p.asleep and p.sleep_kind == "morning"
+    assert p.asleep
+    assert p.sleep_kind == "morning"
     assert p.night_waking_chance == 0
 
 
@@ -162,4 +196,5 @@ def test_early_bedtime_is_the_night_not_a_nap() -> None:
     bedtime = (18, 15)  # earlier than most, but within the usual range
     now = last_bed(bedtime) + timedelta(minutes=1)
     p = predict(sleep_through(now, bedtime=bedtime), now, UTC)
-    assert p.asleep and p.sleep_kind == "morning"
+    assert p.asleep
+    assert p.sleep_kind == "morning"

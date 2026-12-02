@@ -1,0 +1,81 @@
+# From ha-component-kit: `mise run kit:update` rewrites this file.
+name: release
+
+# On a tag vX.Y.Z (mise run release): a GitHub release with the CHANGELOG.md section as its text.
+# Attached: <domain>.zip with a panel, and the extra files [tool.kit.release] in pyproject.toml names.
+# Nothing is published unless the tag passes CI (ci.yaml: check, the oldest Home Assistant,
+# hassfest, HACS). The build runs with read access only; publishing is a job of its own that
+# runs no third-party code, so a bad build dependency never holds the token that can release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yaml # zizmor: ignore[self-repository] GitHub documents ./ for a workflow in the same repository
+
+  build:
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false # a release uses no cache, so nothing cached can change what it builds
+      - name: Check the tag
+        run: mise exec -- bash tools/kit/scripts/release_channel.sh "$GITHUB_REF_NAME" > channel
+      - name: Build the integration (with its panel) into <domain>.zip
+        # with a frontend: built files are not in git, so HACS installs the release's zip
+        run: |
+          if [ -f package.json ]; then
+            mise run frontend:build
+            mise exec -- sh -c 'python3 tools/kit/scripts/release_zip.py "$DOMAIN"'
+          fi
+      - name: Extra release files ([tool.kit.release] in pyproject.toml)
+        run: |
+          build=$(mise exec -- python3 tools/kit/scripts/release_assets.py build)
+          if [ -n "$build" ]; then mise run "$build"; fi
+          mise exec -- python3 tools/kit/scripts/release_assets.py files > assets.txt
+      - name: Release notes from CHANGELOG.md
+        run: python3 tools/kit/scripts/release_notes.py "${GITHUB_REF_NAME#v}" > notes.md
+      - name: Collect what the release publishes
+        run: |
+          mkdir release
+          for zip in *.zip; do [ -f "$zip" ] && cp "$zip" release/; done
+          while IFS= read -r file; do cp "$file" release/; done < assets.txt
+          cp channel notes.md release/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # the version's CHANGELOG section first, then GitHub's generated list of changes
+        working-directory: release
+        run: |
+          channel=$(cat channel)
+          notes=()
+          if [ -s notes.md ]; then notes=(--notes-file notes.md); fi
+          rm channel notes.md
+          assets=()
+          for file in *; do [ -f "$file" ] && assets+=("$file"); done
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${notes[@]}" "--$channel" "${assets[@]}"

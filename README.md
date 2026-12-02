@@ -1,7 +1,7 @@
 # Junior Baby Log for Home Assistant
 
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories)
-[![Validate](https://github.com/MarZab/ha-babylog/actions/workflows/validate.yml/badge.svg)](https://github.com/MarZab/ha-babylog/actions/workflows/validate.yml)
+[![CI](https://github.com/MarZab/ha-babylog/actions/workflows/ci.yaml/badge.svg)](https://github.com/MarZab/ha-babylog/actions/workflows/ci.yaml)
 
 Brings the feeds, sleeps and diaper changes logged in the **Junior** iOS baby
 log into Home Assistant: live sensors for automations, a sidebar panel with
@@ -37,7 +37,7 @@ All data stays in your Home Assistant (`/config/babylog/`).
 Copy `custom_components/babylog` into your `config/custom_components/` folder
 and restart Home Assistant.
 
-Requires Home Assistant 2026.9 or newer.
+Requires Home Assistant 2026.12 or newer.
 
 ## Setup
 
@@ -293,24 +293,34 @@ Record:
 
 ## Development
 
-```sh
-docker compose up -d                 # Home Assistant on http://localhost:8123 (TZ from your shell; HA_PORT for another port)
-python3 scripts/e2e.py [--restart]   # onboards a throwaway user dev/devdevdev, adds the integration, runs the checks
-python3 scripts/seed.py              # a few weeks of demo data for a "Demo" baby
-docker compose down -v               # wipe the dev instance
+Made from [ha-component-kit](https://github.com/MarZab/ha-component-kit): its tooling
+and shared code (`tools/kit/`, `custom_components/babylog/_kit/`, `tests/kit/`, the frontend
+kit) come from there and are updated with `mise run kit:update`. Babylog's own tooling is
+in the rest of `tools/` (see `tools/README.md`).
 
-mise run install && mise run test    # unit tests (pytest-homeassistant-custom-component), `mise run lint`
+```sh
+mise install && mise run setup       # Python, uv, node, dev dependencies
+mise run check                       # lint, types, tests (what CI runs); mise run test for pytest
+mise run hassfest                    # Home Assistant's validation
+mise run dev:up                      # Home Assistant on http://localhost:8124 (DEV_PORT), dev/dev
+mise run dev:install                 # restart it with the integration and add it
+mise run dev:panel -- junior junior-panel   # the panel in a headless browser, screenshots
+mise run e2e [-- --restart]          # the end-to-end checks against it (tools/tasks/e2e.py)
+python3 tools/scripts/seed.py        # a few weeks of demo data for a "Demo" baby
+mise run dev:down                    # stop it; delete .dev/ to start over
 ```
 
-The integration folder is mounted read-only; run `docker compose restart`
-after changes. A backup restore can't run on those mounts, so the backup check
-has its own setup (see `docker-compose.restore.yml`):
-`COMPOSE_FILE=docker-compose.yml:docker-compose.restore.yml docker compose up -d && python3 scripts/e2e.py --backup`
-(with the same `COMPOSE_FILE`). CI runs hassfest, the HACS validation, lint,
-the unit tests and both end-to-end runs.
+The panel's files are in `frontend/public/`; `mise run frontend:build` (and `install`, `test`)
+copies them into `custom_components/babylog/frontend/`, which is not in git. The integration
+folder is mounted read-only; `mise run dev:install` (or `dev:restart`) picks up changes. A backup
+restore can't run on those mounts, so `mise run e2e -- --backup` runs Home Assistant with
+`/config` as a plain volume (`tools/compose.restore.yaml`); a later `dev:up` goes back. CI runs
+the check, hassfest, the HACS validation (`ci.yaml`) and both end-to-end runs (`e2e.yml`).
 
-Releases: bump `version` in `manifest.json`, tag `vX.Y.Z` and publish a GitHub
-release; HACS offers the release to users.
+Releases: add a `## X.Y.Z` section to `CHANGELOG.md`, then `mise run release -- X.Y.Z` (or
+`patch`, `minor`, `beta`...): it sets the version in `manifest.json`, tags and pushes; the
+release workflow attaches `babylog.zip` (the integration with its built panel), which HACS
+installs.
 
 ## License
 

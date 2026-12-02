@@ -40,7 +40,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
+import itertools
 from typing import Any
 
 from .const import KIND_BOTTLE, KIND_FEEDING, KIND_SLEEP
@@ -232,7 +233,9 @@ def night_pattern(sleeps: list[Episode], now: datetime, tz: tzinfo) -> NightPatt
             continue
         chain = [done[bed]]
         for s in done[bed + 1 :]:
-            if not _night_over(chain[-1].end, _min(s.start - chain[-1].end), tz) and s.start < d0 + timedelta(days=1, hours=10):
+            if not _night_over(
+                chain[-1].end, _min(s.start - chain[-1].end), tz
+            ) and s.start < d0 + timedelta(days=1, hours=10):
                 chain.append(s)
             else:
                 break
@@ -240,7 +243,9 @@ def night_pattern(sleeps: list[Episode], now: datetime, tz: tzinfo) -> NightPatt
         # Last night may still be going on (the baby could fall back asleep,
         # or already has).
         if chain[-1] is done[-1]:
-            back_asleep = sleeps[-1].start if sleeps[-1].end is None and sleeps[-1].start >= wake else now
+            back_asleep = (
+                sleeps[-1].start if sleeps[-1].end is None and sleeps[-1].start >= wake else now
+            )
             if not _night_over(wake, _min(back_asleep - wake), tz):
                 continue
         if _min(wake - chain[0].start) < 240:
@@ -251,13 +256,15 @@ def night_pattern(sleeps: list[Episode], now: datetime, tz: tzinfo) -> NightPatt
                 bed=chain[0].start,
                 wake=wake,
                 stretches=[s.minutes for s in chain],
-                gaps=[_min(b.start - a.end) for a, b in zip(chain, chain[1:])],
+                gaps=[_min(b.start - a.end) for a, b in itertools.pairwise(chain)],
                 wakings=[s.end for s in chain[false_starts:-1]],
                 false_starts=false_starts,
             )
         )
 
-    beds = [_local_min(n.bed, tz) + (1440 if _local_min(n.bed, tz) < 12 * 60 else 0) for n in nights]
+    beds = [
+        _local_min(n.bed, tz) + (1440 if _local_min(n.bed, tz) < 12 * 60 else 0) for n in nights
+    ]
     wakes = [_local_min(n.wake, tz) for n in nights]
     enough = len(nights) >= MIN_NIGHTS
     return NightPattern(
@@ -301,7 +308,9 @@ class Band:
         )
 
     @classmethod
-    def time_of_day(cls, pattern: NightPattern, day: date, q: tuple[float, float, float], basis: str) -> Band:
+    def time_of_day(
+        cls, pattern: NightPattern, day: date, q: tuple[float, float, float], basis: str
+    ) -> Band:
         lo, mid, hi = q
         return cls(
             pattern.at(day, lo),
@@ -392,8 +401,9 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
     day_naps = [s.minutes for s in recent_sleeps if not pattern.is_night(s.start)]
     wake_windows = [
         g
-        for a, b in zip(recent_sleeps, recent_sleeps[1:])
-        if (not pattern.is_night(a.end) or a.end in night_ends) and 0 < (g := _min(b.start - a.end)) <= MAX_DAY_WAKE_MIN
+        for a, b in itertools.pairwise(recent_sleeps)
+        if (not pattern.is_night(a.end) or a.end in night_ends)
+        and 0 < (g := _min(b.start - a.end)) <= MAX_DAY_WAKE_MIN
     ]
     # Only stretches that ended in a night waking (not the morning wake).
     first_stretch = [n.settled[0] for n in pattern.nights if len(n.settled) > 1]
@@ -411,19 +421,31 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
             return None
         local = start.astimezone(tz)
         day = local.date() if local.hour < 12 else local.date() + timedelta(days=1)
-        return Band.time_of_day(pattern, day, pattern.wake, f"morning wake, last {len(pattern.nights)} nights")
+        return Band.time_of_day(
+            pattern, day, pattern.wake, f"morning wake, last {len(pattern.nights)} nights"
+        )
 
     if active is not None:
         if pattern.is_night(active.start, early=True):
             first = _first_stretch(recent_sleeps, active, pattern)
             waking_chance = _waking_chance(pattern, active.start, first)
-            chance = f"woke in the night in {waking_chance:.0%} of recent nights" if waking_chance is not None else ""
+            chance = (
+                f"woke in the night in {waking_chance:.0%} of recent nights"
+                if waking_chance is not None
+                else ""
+            )
             kind = "night"
             morning = morning_band(active.start)
-            dist = _q(first_stretch if first else later_stretch) or _q(first_stretch + later_stretch)
+            dist = _q(first_stretch if first else later_stretch) or _q(
+                first_stretch + later_stretch
+            )
             if dist and (morning is None or (waking_chance or 0) >= NIGHT_WAKING_CHANCE):
                 label = "first night stretch" if first else "night stretch"
-                sleep_band = Band.after(active.start, dist, f"{label} before a waking, last {len(pattern.nights)} nights")
+                sleep_band = Band.after(
+                    active.start,
+                    dist,
+                    f"{label} before a waking, last {len(pattern.nights)} nights",
+                )
             if morning and (sleep_band is None or sleep_band.likely >= morning.earliest):
                 sleep_band, kind = morning, "morning"
             if sleep_band and chance:
@@ -431,7 +453,9 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
         else:
             kind = "nap"
             if q := quantiles(day_naps):
-                sleep_band = Band.after(active.start, q, f"nap length, last {SLEEP_DAYS} days (n={len(day_naps)})")
+                sleep_band = Band.after(
+                    active.start, q, f"nap length, last {SLEEP_DAYS} days (n={len(day_naps)})"
+                )
     elif last_done is not None:
         woke = last_done.end
         nap = (
@@ -458,7 +482,9 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
         else:
             today = now.astimezone(tz).date()
             bedtime = (
-                Band.time_of_day(pattern, today, pattern.bedtime, f"bedtime, last {len(pattern.nights)} nights")
+                Band.time_of_day(
+                    pattern, today, pattern.bedtime, f"bedtime, last {len(pattern.nights)} nights"
+                )
                 if pattern.bedtime
                 else None
             )
@@ -481,13 +507,16 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
             night = pattern.is_night(last_feed.start)
             intervals = [
                 g
-                for a, b in zip(recent, recent[1:])
-                if pattern.is_night(a.start) == night and 0 < (g := _min(b.start - a.start)) <= MAX_FEED_GAP_MIN
+                for a, b in itertools.pairwise(recent)
+                if pattern.is_night(a.start) == night
+                and 0 < (g := _min(b.start - a.start)) <= MAX_FEED_GAP_MIN
             ]
             if q := quantiles(intervals):
                 label = "night" if night else "day"
                 feed_band = Band.after(
-                    last_feed.start, q, f"{label} feed interval, last {FEED_DAYS} days (n={len(intervals)})"
+                    last_feed.start,
+                    q,
+                    f"{label} feed interval, last {FEED_DAYS} days (n={len(intervals)})",
                 )
 
     return Prediction(
@@ -544,7 +573,9 @@ def last_nap(sleeps: list[Episode], pattern: NightPattern) -> Episode | None:
             continue
         if any(n.bed <= s.start < n.wake for n in pattern.nights):
             continue
-        after_morning = any(timedelta() <= s.start - n.wake < timedelta(hours=12) for n in pattern.nights)
+        after_morning = any(
+            timedelta() <= s.start - n.wake < timedelta(hours=12) for n in pattern.nights
+        )
         if after_morning or not pattern.is_night(s.start):
             return s
     return None
@@ -561,7 +592,7 @@ FORECAST_PAST_HOURS = 4  # logged history shown before now, for context
 
 
 def _utc_iso(t: datetime) -> str:
-    return t.astimezone(timezone.utc).isoformat()
+    return t.astimezone(UTC).isoformat()
 
 
 def _past(records: list[Record], start: datetime, now: datetime) -> list[dict[str, Any]]:
@@ -642,7 +673,9 @@ def forecast(
                 "likely": _utc_iso(at),
                 "earliest": _utc_iso(earliest),
                 "latest": _utc_iso(at + timedelta(minutes=hi)),
-                "basis": band.basis if step == 1 else f"{band.basis} (after {step - 1} earlier predicted events)",
+                "basis": band.basis
+                if step == 1
+                else f"{band.basis} (after {step - 1} earlier predicted events)",
             }
         )
         synthetic = dict(baby_id="", modified_at=at)
@@ -737,7 +770,11 @@ def backtest(records: list[Record], now: datetime, tz: tzinfo, days: int = 7) ->
                 continue
             kind = prediction.sleep_kind if pick is _next_sleep else "feed"
             by_kind.setdefault(kind or "?", []).append(
-                (band.contains(actual), abs(_min(actual - band.likely)), _min(band.latest - band.earliest))
+                (
+                    band.contains(actual),
+                    abs(_min(actual - band.likely)),
+                    _min(band.latest - band.earliest),
+                )
             )
         out = summarize([x for xs in by_kind.values() for x in xs])
         if len(by_kind) > 1:
@@ -746,12 +783,12 @@ def backtest(records: list[Record], now: datetime, tz: tzinfo, days: int = 7) ->
 
     sleep_pairs = [
         (a.end + timedelta(seconds=1), b.start)
-        for a, b in zip(sleeps, sleeps[1:])
+        for a, b in itertools.pairwise(sleeps)
         if a.end is not None and a.end >= start and _min(b.start - a.end) <= MAX_DAY_WAKE_MIN
     ]
     feed_pairs = [
         (a.start + timedelta(seconds=1), b.start)
-        for a, b in zip(feeds, feeds[1:])
+        for a, b in itertools.pairwise(feeds)
         if a.start >= start and _min(b.start - a.start) <= MAX_FEED_GAP_MIN
     ]
     return {

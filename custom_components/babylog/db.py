@@ -18,7 +18,7 @@ Tables:
 - `meta`     schema version, last sync
 
 Schema 2 added `photos`, schema 3 `baby_settings`; opening an older database
-adds them.
+adds them, after a copy of the file as it was (`_kit/sqlite.py`).
 """
 
 from __future__ import annotations
@@ -31,6 +31,8 @@ from pathlib import Path
 import sqlite3
 import threading
 from typing import Any
+
+from ._kit.sqlite import open_database
 
 SCHEMA_VERSION = 3
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -151,25 +153,12 @@ class Database:
         self._conn: sqlite3.Connection | None = None
 
     def open(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         try:
-            conn.execute("PRAGMA journal_mode=DELETE")
-            conn.execute("PRAGMA synchronous=FULL")
-            conn.execute("PRAGMA foreign_keys=ON")
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > SCHEMA_VERSION:
-                raise DatabaseError(
-                    f"{self.path} has schema {version}, this version knows {SCHEMA_VERSION}"
-                )
-            conn.executescript(f"BEGIN; {SCHEMA} PRAGMA user_version={SCHEMA_VERSION}; COMMIT;")
+            self._conn = open_database(
+                self.path, SCHEMA_VERSION, SCHEMA, pragmas=["foreign_keys=ON"]
+            )
         except sqlite3.DatabaseError as err:
-            conn.close()
             raise DatabaseError(f"{self.path}: {err}") from err
-        except DatabaseError:
-            conn.close()
-            raise
-        self._conn = conn
 
     def close(self) -> None:
         with self._lock:
@@ -205,7 +194,9 @@ class Database:
     def baby_settings(self) -> dict[str, dict[str, Any]]:
         with self._cursor() as conn:
             out: dict[str, dict[str, Any]] = {}
-            for baby_id, key, value in conn.execute("SELECT baby_id, key, value FROM baby_settings"):
+            for baby_id, key, value in conn.execute(
+                "SELECT baby_id, key, value FROM baby_settings"
+            ):
                 out.setdefault(baby_id, {})[key] = json.loads(value)
             return out
 
@@ -219,7 +210,11 @@ class Database:
             return Transaction(conn).record(record_id)
 
     def select(
-        self, where: str = "1", params: Iterable[Any] = (), order: str = "started_at", limit: int | None = None
+        self,
+        where: str = "1",
+        params: Iterable[Any] = (),
+        order: str = "started_at",
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
         """Current versions matching a WHERE clause over `records`."""
         sql = f"SELECT {_COLS} FROM records WHERE {where} ORDER BY {order}"
@@ -237,7 +232,9 @@ class Database:
 
     def count(self, where: str = "1", params: Iterable[Any] = ()) -> int:
         with self._cursor() as conn:
-            return conn.execute(f"SELECT COUNT(*) FROM records WHERE {where}", tuple(params)).fetchone()[0]
+            return conn.execute(
+                f"SELECT COUNT(*) FROM records WHERE {where}", tuple(params)
+            ).fetchone()[0]
 
     def photo(self, record_id: str) -> dict[str, Any] | None:
         with self._cursor() as conn:
@@ -246,11 +243,19 @@ class Database:
     @staticmethod
     def _photo(conn: sqlite3.Connection, record_id: str) -> dict[str, Any] | None:
         row = conn.execute(
-            "SELECT record_id, file, thumb, content_type, size, width, height FROM photos WHERE record_id = ?", (record_id,)
+            "SELECT record_id, file, thumb, content_type, size, width, height FROM photos"
+            " WHERE record_id = ?",
+            (record_id,),
         ).fetchone()
         if row is None:
             return None
-        return dict(zip(("record_id", "file", "thumb", "content_type", "size", "width", "height"), row, strict=True))
+        return dict(
+            zip(
+                ("record_id", "file", "thumb", "content_type", "size", "width", "height"),
+                row,
+                strict=True,
+            )
+        )
 
     def history(self, ids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
         """Older versions per record id, oldest first."""
@@ -261,7 +266,8 @@ class Database:
                 chunk = ids[start : start + 500]
                 marks = ", ".join("?" for _ in chunk)
                 rows = conn.execute(
-                    f"SELECT {_COLS} FROM history WHERE id IN ({marks}) ORDER BY modified_at, seq", chunk
+                    f"SELECT {_COLS} FROM history WHERE id IN ({marks}) ORDER BY modified_at, seq",
+                    chunk,
                 )
                 for row in rows:
                     out.setdefault(row[0], []).append(from_row(row))
@@ -275,7 +281,9 @@ class Transaction:
         self._conn = conn
 
     def record(self, record_id: str) -> dict[str, Any] | None:
-        row = self._conn.execute(f"SELECT {_COLS} FROM records WHERE id = ?", (record_id,)).fetchone()
+        row = self._conn.execute(
+            f"SELECT {_COLS} FROM records WHERE id = ?", (record_id,)
+        ).fetchone()
         return from_row(row) if row else None
 
     def select(self, where: str, params: Iterable[Any] = ()) -> list[dict[str, Any]]:
@@ -284,7 +292,9 @@ class Transaction:
 
     def put(self, data: dict[str, Any]) -> None:
         """Insert or replace the current version."""
-        self._conn.execute(f"INSERT OR REPLACE INTO records ({_COLS}) VALUES ({_MARKS})", to_row(data))
+        self._conn.execute(
+            f"INSERT OR REPLACE INTO records ({_COLS}) VALUES ({_MARKS})", to_row(data)
+        )
 
     def archive(self, data: dict[str, Any]) -> bool:
         """Keep a version in history, skipping exact duplicates (retries).
@@ -301,14 +311,16 @@ class Transaction:
 
     def put_photo(self, photo: dict[str, Any]) -> None:
         self._conn.execute(
-            "INSERT OR REPLACE INTO photos (record_id, file, thumb, content_type, size, width, height)"
+            "INSERT OR REPLACE INTO photos"
+            " (record_id, file, thumb, content_type, size, width, height)"
             " VALUES (:record_id, :file, :thumb, :content_type, :size, :width, :height)",
             photo,
         )
 
     def set_baby(self, baby_id: str, name: str) -> None:
         self._conn.execute(
-            "INSERT INTO babies (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name",
+            "INSERT INTO babies (id, name) VALUES (?, ?)"
+            " ON CONFLICT (id) DO UPDATE SET name = excluded.name",
             (baby_id, name),
         )
 
@@ -321,6 +333,7 @@ class Transaction:
 
     def set_meta(self, key: str, value: str | None) -> None:
         self._conn.execute(
-            "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            "INSERT INTO meta (key, value) VALUES (?, ?)"
+            " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
             (key, value),
         )

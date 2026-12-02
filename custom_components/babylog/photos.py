@@ -60,11 +60,11 @@ def inspect(data: bytes, content_type: str | None) -> Inspected:
         raise PhotoError(f"The photo is larger than {MAX_BYTES // (1024 * 1024)} MB.")
     content_type = (content_type or "").split(";")[0].strip().lower()
     try:
-        from PIL import Image, ImageOps  # noqa: PLC0415 - only needed here
+        from PIL import Image, ImageOps
 
         image = Image.open(io.BytesIO(data))
         image.load()
-    except Exception:  # noqa: BLE001 - anything Pillow can't read
+    except Exception:
         if content_type in ("image/heic", "image/heif"):
             return Inspected(content_type, TYPES[content_type], None, None, None, None)
         raise PhotoError("That is not an image (JPEG, PNG, WebP, GIF or HEIC).") from None

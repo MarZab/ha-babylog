@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from datetime import date, datetime, time, timedelta, tzinfo
+import itertools
 from typing import Any
 
 from .const import KIND_BOTTLE, KIND_COMMENT, KIND_DIAPER, KIND_FEEDING, KIND_PHOTO, KIND_SLEEP
@@ -65,8 +66,7 @@ def compute_stats(
     """`records`: the baby's live records overlapping `stats_range`."""
     all_records = records
     bounds = [
-        datetime.combine(start + timedelta(days=i), time.min, tzinfo=tz)
-        for i in range(days + 1)
+        datetime.combine(start + timedelta(days=i), time.min, tzinfo=tz) for i in range(days + 1)
     ]
     range_start, range_end = bounds[0], bounds[-1]
 
@@ -76,11 +76,7 @@ def compute_stats(
         return r.started_at
 
     records = sorted(
-        (
-            r
-            for r in all_records
-            if r.started_at < range_end and end_of(r) >= range_start
-        ),
+        (r for r in all_records if r.started_at < range_end and end_of(r) >= range_start),
         key=lambda r: r.started_at,
     )
 
@@ -176,14 +172,24 @@ def compute_stats(
         )
         sleep = _merge(sleep_spans[i])
         day["sleep_min"] = sum(_minutes(b - a) for a, b in sleep)
-        day["night_sleep_min"] = sum(_minutes(_overlap(a, b, n0, n1)) for a, b in sleep for n0, n1 in nights)
+        day["night_sleep_min"] = sum(
+            _minutes(_overlap(a, b, n0, n1)) for a, b in sleep for n0, n1 in nights
+        )
         day["feed_min"] = sum(_minutes(b - a) for a, b in _merge(feed_spans[i]))
         day["day_sleep_min"] = day["sleep_min"] - day["night_sleep_min"]
-        for key in ("feed_min", "sleep_min", "night_sleep_min", "day_sleep_min", "longest_sleep_min"):
+        for key in (
+            "feed_min",
+            "sleep_min",
+            "night_sleep_min",
+            "day_sleep_min",
+            "longest_sleep_min",
+        ):
             day[key] = round(day[key])
 
-    feed_starts = [r.started_at for r in records if r.kind in FEED_KINDS and r.started_at >= range_start]
-    gaps = [_minutes(b - a) for a, b in zip(feed_starts, feed_starts[1:])]
+    feed_starts = [
+        r.started_at for r in records if r.kind in FEED_KINDS and r.started_at >= range_start
+    ]
+    gaps = [_minutes(b - a) for a, b in itertools.pairwise(feed_starts)]
     elapsed = [d for d in out_days if d["elapsed"]] or out_days
     n = len(elapsed)
 

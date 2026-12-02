@@ -37,4 +37,3 @@ SERVICE_IMPORT = "import"
 SERVICE_STATS = "stats"
 
 PANEL_URL_PATH = "junior"
-STATIC_URL = "/babylog_static"

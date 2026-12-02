@@ -19,14 +19,13 @@ from typing import Any
 from urllib.parse import quote
 
 from aiohttp import web
-import voluptuous as vol
-
 from homeassistant.components import cloud, webhook
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.network import NoURLAvailableError
+import voluptuous as vol
 
 from .const import DOMAIN
 from .services import DELETE_SCHEMA, LIST_SCHEMA, UPSERT_SCHEMA, get_store
@@ -75,9 +74,7 @@ async def async_pairing_url(hass: HomeAssistant, entry: ConfigEntry) -> str:
     try:
         return webhook.async_generate_url(hass, entry.data[CONF_WEBHOOK_ID])
     except NoURLAvailableError as err:
-        raise HomeAssistantError(
-            "Home Assistant doesn't know its own URL. Set one under Settings → System → Network."
-        ) from err
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_url") from err
 
 
 def app_link(url: str) -> str:
@@ -92,9 +89,7 @@ async def async_reset_pairing(hass: HomeAssistant, entry: ConfigEntry) -> None:
             await cloud.async_delete_cloudhook(hass, entry.data[CONF_WEBHOOK_ID])
         except (HomeAssistantError, ValueError) as err:
             _LOGGER.warning("Couldn't delete the old cloudhook: %s", err)
-    data = {
-        k: v for k, v in entry.data.items() if k not in (CONF_WEBHOOK_ID, CONF_CLOUDHOOK_URL)
-    }
+    data = {k: v for k, v in entry.data.items() if k not in (CONF_WEBHOOK_ID, CONF_CLOUDHOOK_URL)}
     data[CONF_WEBHOOK_ID] = webhook.async_generate_id()
     hass.config_entries.async_update_entry(entry, data=data)
     hass.config_entries.async_schedule_reload(entry.entry_id)
@@ -106,7 +101,11 @@ ACTIONS = {
     "list": (
         LIST_SCHEMA,
         lambda store, d: store.async_list(
-            d.get("since"), d["summary"], d.get("baby_id"), d["include_history"], d["include_photos"]
+            d.get("since"),
+            d["summary"],
+            d.get("baby_id"),
+            d["include_history"],
+            d["include_photos"],
         ),
     ),
 }
@@ -124,10 +123,14 @@ PHOTO_UPLOAD_SCHEMA = vol.Schema(
         vol.Required("data"): cv.string,  # base64
     }
 )
-PHOTO_SCHEMA = vol.Schema({vol.Required("id"): cv.string, vol.Optional("size"): vol.In(["thumb", "full"])})
+PHOTO_SCHEMA = vol.Schema(
+    {vol.Required("id"): cv.string, vol.Optional("size"): vol.In(["thumb", "full"])}
+)
 
 
-async def _photo_action(hass: HomeAssistant, action: str, body: dict[str, Any]) -> web.StreamResponse:
+async def _photo_action(
+    hass: HomeAssistant, action: str, body: dict[str, Any]
+) -> web.StreamResponse:
     """`photo_upload` (the image base64 in the JSON) and `photo` (the image's bytes back)."""
     try:
         if action == "photo":
@@ -137,10 +140,15 @@ async def _photo_action(hass: HomeAssistant, action: str, body: dict[str, Any]) 
         image = base64.b64decode(data.pop("data"), validate=True)
     except vol.Invalid as err:
         return _error(str(err))
-    except (binascii.Error, ValueError):
+    except binascii.Error, ValueError:
         return _error("data must be base64")
     return await upload(
-        hass, image, data.pop("content_type"), data, web.json_response, lambda message, status: _error(message, int(status))
+        hass,
+        image,
+        data.pop("content_type"),
+        data,
+        web.json_response,
+        lambda message, status: _error(message, int(status)),
     )
 
 

@@ -1,20 +1,36 @@
-# Local development: `mise install && mise run install`, then `mise run test`.
+# From ha-component-kit (.copier-answers.yml): `mise run kit:update` rewrites this file.
+#
+#   mise install       Python, uv and node at the pinned versions
+#   mise run setup     install the dev dependencies
+#   mise tasks         list every task
+#
+# The kit's tasks are the Python files in tools/kit/ (a shebang, so they run on Windows too:
+# mise reads it there); this component's own go in tools/tasks/ (kept by kit updates).
+
+# File tasks with `# MISE` headers (the form ruff's formatter keeps) need this mise or newer.
+min_version = "2026.8.13"
 
 [tools]
 python = "3.14"
-uv = "latest"
+uv = "0.13.6"
+node = "24"  # the panel build (frontend:*)
 
 [env]
-_.python.venv = { path = ".venv", create = true }
+# Our own .venv, also when checked out inside another mise project that points uv elsewhere.
+UV_PROJECT_ENVIRONMENT = "{{config_root}}/.venv"
+# Python reads files and git's output as UTF-8 on Windows too.
+PYTHONUTF8 = "1"
+DOMAIN = "babylog"
+# The dev Home Assistant (mise run dev:up); another port for a second component's dev HA.
+DEV_PORT = "8124"
+# Its time zone (default UTC), and another Home Assistant than the tests' (default: uv.lock's).
+DEV_TZ = "Europe/Ljubljana"
+# DEV_HA_VERSION = "2026.12.0"
+# The panel mise run dev:panel opens: its URL path and custom element.
+PANEL_PATH = "junior"
+PANEL_ELEMENT = "junior-panel"
 
-[tasks.install]
-description = "Install test and lint dependencies into .venv"
-run = "uv pip install -r requirements_test.txt"
-
-[tasks.test]
-description = "Run the test suite"
-run = "pytest"
-
-[tasks.lint]
-description = "Lint"
-run = "ruff check custom_components tests"
+[task_config]
+# Folders of file tasks: each executable file is a task, its folder the prefix (tools/kit/dev/up
+# is dev:up). tools/kit/ is the kit's; tools/tasks/ this component's own (see tools/README.md).
+includes = ["tools/kit", "tools/tasks"]

@@ -1,3 +1,5 @@
+# Babylog's own workflow (next to the template's ci.yaml and release.yaml): end-to-end checks
+# against the dev Home Assistant, the version the tests run on (mise run e2e).
 name: End-to-end
 
 on:
@@ -13,27 +15,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - name: Start Home Assistant
-        run: docker compose up -d
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - run: mise run frontend:build
       - name: Run checks (incl. restart persistence)
-        run: python3 scripts/e2e.py --restart
+        run: mise run e2e -- --restart
       - name: Home Assistant log
         if: always()
-        run: docker compose logs --no-color | tail -n 300
+        run: docker logs babylog-dev-homeassistant-1 2>&1 | tail -n 300
 
   backup:
     name: e2e backup and restore
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      COMPOSE_FILE: docker-compose.yml:docker-compose.restore.yml
     steps:
-      - uses: actions/checkout@v4
-      - name: Start Home Assistant
-        run: docker compose up -d
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - run: mise run frontend:build
       - name: Run checks (incl. a backup restore)
-        run: python3 scripts/e2e.py --backup
+        run: mise run e2e -- --backup
       - name: Home Assistant log
         if: always()
-        run: docker compose logs --no-color | tail -n 300
+        run: docker logs babylog-dev-homeassistant-1 2>&1 | tail -n 300

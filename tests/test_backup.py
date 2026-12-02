@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.babylog import backup
 from custom_components.babylog.store import BabyLogStore
@@ -43,18 +43,24 @@ async def test_writes_wait_for_the_backup(
         conn.close()
 
 
-async def test_post_backup_without_pre_is_harmless(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+async def test_post_backup_without_pre_is_harmless(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
     await backup.async_post_backup(hass)
     await entry.runtime_data.async_upsert([record("A")])
 
 
-async def test_unload_during_a_backup_does_not_hang(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+async def test_unload_during_a_backup_does_not_hang(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
     await backup.async_pre_backup(hass)
     assert await hass.config_entries.async_unload(entry.entry_id)
     await backup.async_post_backup(hass)
 
 
-async def test_backup_manager_finds_the_platform(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+async def test_backup_manager_finds_the_platform(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
     """HA's backup integration calls the hooks of `babylog.backup`."""
     from homeassistant.components.backup import DATA_MANAGER
     from homeassistant.setup import async_setup_component

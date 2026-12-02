@@ -1,0 +1,7 @@
+# ha-component-kit's settings for this component. It is this component's own file:
+# kit updates read it and keep it.
+#
+# features: the kit's parts it uses: panel, database, grants, assist, entities, dev,
+# next_ha. Add one, then `mise run kit:update` writes its kit files. Features are not
+# removed: the update warns about kit files the component's code does not use.
+features = ["assist", "database", "dev", "next_ha", "panel"]

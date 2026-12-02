@@ -1,0 +1,15 @@
+# Changelog
+
+All notable changes to Junior Baby Log are listed here. Versions follow [Semantic Versioning](https://semver.org/); pre-releases use Home Assistant's style (`1.0.0b1`, `1.0.0rc1`). `mise run release` releases a version; its section here becomes the GitHub release text.
+
+## 0.3.0
+
+The first tagged release: feeds, sleeps and diaper changes synced from the Junior iOS app over a
+pairing link, sensors per baby, predictions of the next nap, bedtime, wake-up and feed, the Junior
+panel, and the records in SQLite, included in Home Assistant backups.
+
+Diagnostics and system health show the database's size and schema version (never its records).
+A database written by an older version is copied next to it (`<name>.schema<N>.<time>.db`) before
+it is upgraded; one written by a newer version is refused, untouched. Errors are translated.
+
+HACS installs it from the release's `babylog.zip` (the integration with its panel).

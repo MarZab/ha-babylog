@@ -7,15 +7,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+import pytest
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.babylog.const import DOMAIN
 from custom_components.babylog.store import BabyLogStore
 
 BABY = "0A0A0A0A-0000-4000-8000-00000000000A"
+
+pytest_plugins = ["tests.kit.plugin"]
 
 
 @pytest.fixture
@@ -57,7 +59,9 @@ def ago(**kwargs: float) -> datetime:
     return dt_util.utcnow().replace(microsecond=0) - timedelta(**kwargs)
 
 
-def record(rid: str, kind: str = "diaper", started: datetime | None = None, **fields: Any) -> dict[str, Any]:
+def record(
+    rid: str, kind: str = "diaper", started: datetime | None = None, **fields: Any
+) -> dict[str, Any]:
     """A record as the app sends it."""
     started = started or ago(hours=1)
     return {

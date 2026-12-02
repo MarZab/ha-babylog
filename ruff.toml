@@ -1,0 +1,17 @@
+# The kit's rules (tools/kit/.ruff.toml, updated with the kit), and this component's own
+# additions below. Add, don't replace: `ignore = [...]` and `[lint.extend-per-file-ignores]`, with
+# the reason next to each.
+extend = "tools/kit/.ruff.toml"
+
+[lint]
+ignore = [
+  # Texts and docstrings use typographic characters on purpose (×, –, ’).
+  "RUF001",
+  "RUF002",
+  # zip(strict=True) would raise where Babylog relies on zip stopping at the shorter sequence.
+  "B905",
+]
+
+[lint.extend-per-file-ignores]
+# Developer scripts, not shipped (tools/scripts/): a looser style is fine there.
+"tools/scripts/**" = ["E501", "E731", "PT018", "RUF059", "SIM115"]

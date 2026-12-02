@@ -1,20 +1,107 @@
+# Developer tooling for the Junior Baby Log Home Assistant integration (from ha-component-kit).
+# The integration in custom_components/babylog ships through HACS; nothing here is published.
+# Runtime requirements go in manifest.json; add them here too, in [dependency-groups] test.
+
 [project]
-name = "ha-babylog"
-version = "0.3.0"
+name = "babylog"
+version = "0.0.0"
 description = "Home Assistant integration for the Junior baby log"
-requires-python = ">=3.13"
+requires-python = ">=3.14.2,<3.15"
+dependencies = []
+
+# `mise run setup` installs only dev (small). The test group (Home Assistant, ~750 MB) is installed
+# by the first `mise run test`, `type` or `check`. Playwright is never installed here: dev:panel
+# runs it in a throwaway environment.
+[dependency-groups]
+dev = [
+  "ruff>=0.14",
+  "packaging",  # release.py
+]
+test = [
+  # Home Assistant's own test package: it pins homeassistant (and pytest) to the version the
+  # tests run on; the dev HA runs the same.
+  "pytest-homeassistant==2026.12.0",
+  "pytest-cov",  # mise run check's coverage
+  "pytest-timeout",  # a hung test fails instead of blocking CI
+  # What the frontend integration of that Home Assistant requires; panel tests load it.
+  "home-assistant-frontend==20261125.4",
+  # Babylog loads cloud (pairing), backup and frontend: their requirements at that Home Assistant
+  "hass-nabucasa==2.9.1",
+  "gazetteer-matcher==1.1.0",
+  "hassil==3.13.1",
+  "home-assistant-intents==2026.12.1",
+  "pymicro-vad",  # any version with wheels for the Python in use
+  "pyspeex-noise",
+  "PyTurboJPEG==1.8.3",
+  "ha-ffmpeg==3.2.2",
+  "mutagen==1.48.1",
+  "aiohasupervisor==0.11.0",  # since 2026.12 assist_pipeline imports hassio
+  # Type checks need Home Assistant installed.
+  "mypy>=1.18",
+]
+
+[tool.uv]
+package = false
+
+# Release extras (tools/kit/scripts/release_assets.py), when the component has them:
+default-groups = ["dev"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# asyncio's debug mode: slow callbacks and blocking calls in the event loop are reported, and
+# coroutines never awaited.
+asyncio_debug = true
+# Let Home Assistant install its httpx alias before respx is imported (pytest-homeassistant).
+addopts = "-p no:respx"
 testpaths = ["tests"]
 pythonpath = ["."]
 timeout = 30
+# Home Assistant's own dependencies' deprecations, filtered as Home Assistant core does
+filterwarnings = [
+  "ignore:Inheritance class HomeAssistantApplication from web.Application is discouraged:DeprecationWarning",
+  "ignore:'asyncio.iscoroutinefunction' is deprecated and slated for removal in Python 3.16:DeprecationWarning:(backoff._decorator|backoff._async)",
+]
 
-[tool.ruff]
-line-length = 120
-target-version = "py313"
+[tool.coverage.run]
+source = ["custom_components/babylog"]
 
-[tool.ruff.lint]
-select = ["E", "F", "W"]
-ignore = ["E501"]
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+files = ["custom_components/babylog"]
+explicit_package_bases = true
+namespace_packages = true
+
+[[tool.mypy.overrides]]
+# Home Assistant re-exports names from its packages without listing them in __all__.
+module = ["homeassistant.*"]
+implicit_reexport = true
+
+[[tool.mypy.overrides]]
+# Not typed for mypy --strict yet (from before the component template); remove a module from the
+# list once it passes. The rest of the integration is checked strictly.
+module = [
+  "custom_components.babylog.binary_sensor",
+  "custom_components.babylog.config_flow",
+  "custom_components.babylog.db",
+  "custom_components.babylog.pairing",
+  "custom_components.babylog.predict",
+  "custom_components.babylog.sensor",
+  "custom_components.babylog.services",
+  "custom_components.babylog.store",
+  "custom_components.babylog.views",
+  "custom_components.babylog.websocket_api",
+]
+ignore_errors = true
+
+# [tool.kit.release]
+# build = "release:assets"   # its task that builds the extra files, run by the release workflow
+# assets = ["dist/*.zip"]    # attached to the GitHub release next to <domain>.zip
+# stamp = [                  # `mise run release` writes the version into these, same commit
+#   { path = "worker/src/version.ts", pattern = 'VERSION = "([^"]*)"' },
+# ]

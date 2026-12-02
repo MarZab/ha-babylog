@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 
-import pytest
 from homeassistant.core import HomeAssistant
+import pytest
 
 from custom_components.babylog.db import SCHEMA_VERSION, Database, DatabaseError, Transaction
 from custom_components.babylog.store import BabyLogStore
@@ -28,7 +28,8 @@ async def test_upsert_last_write_wins_and_keeps_history(store: BabyLogStore) -> 
 
     listed = await store.async_list(include_history=True)
     (current,) = listed["records"]
-    assert current["wet"] is True and current["pooped"] is False
+    assert current["wet"] is True
+    assert current["pooped"] is False
     # The superseded version and the stale one, oldest first, without duplicates.
     assert [(v["wet"], v["pooped"]) for v in current["history"]] == [(False, True), (False, False)]
     assert listed["babies"] == [{"id": BABY, "name": "Baby"}]
@@ -50,12 +51,18 @@ async def test_delete_is_a_soft_delete(store: BabyLogStore) -> None:
 
 
 async def test_list_since_and_summary(store: BabyLogStore) -> None:
-    await store.async_upsert([record("A", modified_at=T0), record("B", modified_at=T0 + timedelta(hours=1))])
+    await store.async_upsert(
+        [record("A", modified_at=T0), record("B", modified_at=T0 + timedelta(hours=1))]
+    )
     listed = await store.async_list(since=T0, summary=True)
-    assert listed["records"] == [{"id": "B", "modified_at": (T0 + timedelta(hours=1)).isoformat(), "deleted_at": None}]
+    assert listed["records"] == [
+        {"id": "B", "modified_at": (T0 + timedelta(hours=1)).isoformat(), "deleted_at": None}
+    ]
 
 
-async def test_everything_survives_reopening(hass: HomeAssistant, store: BabyLogStore, db_path: Path) -> None:
+async def test_everything_survives_reopening(
+    hass: HomeAssistant, store: BabyLogStore, db_path: Path
+) -> None:
     await store.async_upsert([record("A", modified_at=T0)], [{"id": BABY, "name": "Ana"}])
     await store.async_upsert([record("A", wet=True, modified_at=T0 + timedelta(minutes=1))])
     await store.async_delete(["A"])
@@ -83,9 +90,16 @@ async def test_window_between_and_latest(hass: HomeAssistant, store: BabyLogStor
     await store.async_upsert(
         [
             record("old-diaper", started=ago(days=30), pooped=True),
-            record("old-sleep", "sleep", started=ago(days=20), ended_at=ago(days=20) + timedelta(hours=1)),
+            record(
+                "old-sleep",
+                "sleep",
+                started=ago(days=20),
+                ended_at=ago(days=20) + timedelta(hours=1),
+            ),
             record("running", "sleep", started=ago(days=12)),  # never ended: still active
-            record("feed", "feeding", started=ago(hours=3), ended_at=ago(hours=2), left_breast=True),
+            record(
+                "feed", "feeding", started=ago(hours=3), ended_at=ago(hours=2), left_breast=True
+            ),
             record("night", "sleep", started=ago(days=2, hours=1), ended_at=ago(days=1, hours=23)),
             record("wet", started=ago(hours=1), wet=True),
             record("gone", started=ago(minutes=30)),
@@ -114,13 +128,60 @@ async def test_state_follows_changes(store: BabyLogStore) -> None:
     store.async_add_listener(lambda: calls.append(1))
     await store.async_upsert([record("F", "feeding", started=ago(minutes=10), right_breast=True)])
     state = store.state(BABY)
-    assert state is not None and state.active.id == "F"
+    assert state is not None
+    assert state.active.id == "F"
     assert state.totals["feeding"]["feeds_today"] in (0, 1)  # 0 only just after local midnight
     assert calls == [1]
 
-    await store.async_upsert([record("F", "feeding", started=ago(minutes=10), right_breast=True, ended_at=ago(minutes=1), modified_at=ago(seconds=1))])
+    await store.async_upsert(
+        [
+            record(
+                "F",
+                "feeding",
+                started=ago(minutes=10),
+                right_breast=True,
+                ended_at=ago(minutes=1),
+                modified_at=ago(seconds=1),
+            )
+        ]
+    )
     state = store.state(BABY)
-    assert state.active is None and state.last_feed.id == "F"
+    assert state.active is None
+    assert state.last_feed.id == "F"
+
+
+async def test_schema_1_is_upgraded_after_a_copy(hass: HomeAssistant, db_path: Path) -> None:
+    """A database from schema 1 (no photos, no baby settings) gets the tables, after a copy of
+    the file as it was; its records stay."""
+    import sqlite3
+
+    store = BabyLogStore(hass, db_path)
+    await store.async_open()
+    await store.async_upsert([record("A")])
+    await store.async_close()
+    conn = sqlite3.connect(db_path)
+    conn.executescript("DROP TABLE photos; DROP TABLE baby_settings; PRAGMA user_version=1;")
+    conn.close()
+
+    reopened = BabyLogStore(hass, db_path)
+    await reopened.async_open()
+    try:
+        assert (await reopened.async_list())["count"] == 1
+    finally:
+        await reopened.async_close()
+    conn = sqlite3.connect(db_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {"photos", "baby_settings"} <= tables
+    finally:
+        conn.close()
+    (copy,) = db_path.parent.glob("babylog.schema1.*.db")
+    old = sqlite3.connect(copy)
+    try:
+        assert old.execute("SELECT id FROM records").fetchall() == [("A",)]
+    finally:
+        old.close()
 
 
 async def test_newer_schema_is_refused(hass: HomeAssistant, db_path: Path) -> None:
@@ -134,7 +195,9 @@ async def test_newer_schema_is_refused(hass: HomeAssistant, db_path: Path) -> No
         await BabyLogStore(hass, db_path).async_open()
 
 
-async def test_failed_write_changes_nothing(store: BabyLogStore, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_failed_write_changes_nothing(
+    store: BabyLogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
     await store.async_upsert([record("A")])
     put = Transaction.put
 

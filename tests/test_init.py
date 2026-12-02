@@ -6,7 +6,7 @@ from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.babylog.const import DOMAIN
 from custom_components.babylog.db import SCHEMA_VERSION
@@ -14,7 +14,9 @@ from custom_components.babylog.db import SCHEMA_VERSION
 from .conftest import BABY, ago, record
 
 
-async def test_sync_creates_sensors(hass: HomeAssistant, entry: MockConfigEntry, db_path: Path) -> None:
+async def test_sync_creates_sensors(
+    hass: HomeAssistant, entry: MockConfigEntry, db_path: Path
+) -> None:
     assert entry.state is ConfigEntryState.LOADED
     assert db_path.exists()
 
@@ -41,13 +43,17 @@ async def test_sync_creates_sensors(hass: HomeAssistant, entry: MockConfigEntry,
     listed = await hass.services.async_call(DOMAIN, "list", {}, blocking=True, return_response=True)
     assert listed["count"] == 2
 
-    stats = await hass.services.async_call(DOMAIN, "stats", {"days": 7}, blocking=True, return_response=True)
+    stats = await hass.services.async_call(
+        DOMAIN, "stats", {"days": 7}, blocking=True, return_response=True
+    )
     assert stats["baby"] == {"id": BABY, "name": "Ana"}
     assert sum(d["diapers"] for d in stats["days"]) == 1
     assert {"prediction", "forecast", "accuracy"} <= stats.keys()
 
 
-async def test_records_survive_reload_and_removal(hass: HomeAssistant, entry: MockConfigEntry, db_path: Path) -> None:
+async def test_records_survive_reload_and_removal(
+    hass: HomeAssistant, entry: MockConfigEntry, db_path: Path
+) -> None:
     await entry.runtime_data.async_upsert([record("A")], [{"id": BABY, "name": "Ana"}])
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
@@ -76,6 +82,7 @@ async def test_unusable_database_fails_setup(hass: HomeAssistant, db_path: Path)
     entry.add_to_hass(hass)
     assert not await hass.config_entries.async_setup(entry.entry_id)
     assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert entry.error_reason_translation_key == "database"  # shown translated, with the error
 
 
 async def test_next_event_sensor(hass: HomeAssistant, entry: MockConfigEntry, freezer) -> None:
@@ -102,9 +109,15 @@ async def test_next_event_sensor(hass: HomeAssistant, entry: MockConfigEntry, fr
     state = hass.states.get("sensor.ana_next_event")
     attrs = state.attributes
     assert attrs["device_class"] == "timestamp"
-    first = min((attrs["next_feed_at"], "feed"), (attrs["next_sleep_change_at"], attrs["sleep_kind"]))
-    assert state.state == first[0] and attrs["event"] == first[1]
+    first = min(
+        (attrs["next_feed_at"], "feed"), (attrs["next_sleep_change_at"], attrs["sleep_kind"])
+    )
+    assert state.state == first[0]
+    assert attrs["event"] == first[1]
     assert attrs["last_feed_at"] == "2026-11-07T15:00:00+00:00"
-    assert attrs["last_feed_type"] == "mixed" and attrs["last_feed_amount_ml"] == 60
-    assert attrs["last_nap_at"] == "2026-11-07T14:30:00+00:00" and attrs["last_nap_minutes"] == 90
-    assert attrs["last_night_at"] == "2026-11-07T06:00:00+00:00" and attrs["last_night_wakings"] == 1
+    assert attrs["last_feed_type"] == "mixed"
+    assert attrs["last_feed_amount_ml"] == 60
+    assert attrs["last_nap_at"] == "2026-11-07T14:30:00+00:00"
+    assert attrs["last_nap_minutes"] == 90
+    assert attrs["last_night_at"] == "2026-11-07T06:00:00+00:00"
+    assert attrs["last_night_wakings"] == 1

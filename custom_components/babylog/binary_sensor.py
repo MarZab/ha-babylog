@@ -26,9 +26,7 @@ from .const import BINARY_SENSOR_KEYS, KIND_SLEEP
 from .entity import BabyLogEntity, async_add_per_baby
 
 SLEEPING = BinarySensorEntityDescription(key="sleeping", translation_key="sleeping")
-FEED_WINDOW = BinarySensorEntityDescription(
-    key="feed_window", translation_key="feed_window"
-)
+FEED_WINDOW = BinarySensorEntityDescription(key="feed_window", translation_key="feed_window")
 assert {SLEEPING.key, FEED_WINDOW.key} == BINARY_SENSOR_KEYS
 
 

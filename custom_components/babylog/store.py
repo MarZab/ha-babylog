@@ -15,17 +15,17 @@ records (latest entries, today's totals, the prediction) are kept in memory;
 the state is recomputed after every change and at local midnight, and the
 entities read it.
 
-Database calls run in the executor. Writes take `write_lock`, which a backup
+Database calls run in the executor (`access`). Writes take its write lock, which a backup
 holds while Home Assistant copies the database file (see backup.py).
 """
 
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta
+import logging
 from pathlib import Path
 from typing import Any
 import uuid
@@ -33,6 +33,8 @@ import uuid
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 
+from . import photos
+from ._kit.database import DatabaseAccess
 from .const import (
     DB_FILE,
     DB_FOLDER,
@@ -40,12 +42,11 @@ from .const import (
     KIND_BOTTLE,
     KIND_COMMENT,
     KIND_DIAPER,
-    KIND_PHOTO,
     KIND_FEEDING,
+    KIND_PHOTO,
     KIND_SLEEP,
     SESSION_KINDS,
 )
-from . import photos
 from .db import FIELDS, Database, Transaction, to_us
 from .predict import HISTORY_DAYS, Prediction, predict
 from .record import Record, as_utc
@@ -102,9 +103,9 @@ class BabyLogStore:
     def __init__(self, hass: HomeAssistant, path: Path | None = None) -> None:
         self.hass = hass
         self.db = Database(path or Path(hass.config.path(DB_FOLDER, DB_FILE)))
-        # Held by writes, and by a backup while HA copies the database file.
-        self.write_lock = asyncio.Lock()
-        self._held = False
+        # Executor calls; writes one at a time, held by a backup while HA copies the database file;
+        # closing waits for running calls (template kit, _kit/database.py).
+        self.access = DatabaseAccess(hass, name=self.db.path.name, path=str(self.db.path))
         # baby id -> display name (the babies table)
         self.babies: dict[str, str] = {}
         # baby id -> panel settings (see BABY_SETTINGS)
@@ -116,7 +117,7 @@ class BabyLogStore:
         self._baby_listeners: list[Callable[[str], None]] = []
 
     async def _run(self, func: Callable[..., Any], *args: Any) -> Any:
-        return await self.hass.async_add_executor_job(func, *args)
+        return await self.access.run(func, *args)
 
     async def async_open(self) -> None:
         await self._run(self.db.open)
@@ -127,9 +128,7 @@ class BabyLogStore:
         await self.async_refresh()
 
     async def async_close(self) -> None:
-        self.release_writes()
-        async with self.write_lock:
-            await self._run(self.db.close)
+        await self.access.close(self.db.close)
 
     # MARK: baby settings
 
@@ -137,7 +136,9 @@ class BabyLogStore:
         """A baby's panel settings, defaults filled in."""
         return {**BABY_SETTINGS, **self.settings.get(baby_id, {})}
 
-    async def async_set_baby_settings(self, baby_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+    async def async_set_baby_settings(
+        self, baby_id: str, changes: dict[str, Any]
+    ) -> dict[str, Any]:
         """Store panel settings (not log data: no sync stamp, no entity refresh)."""
         if baby_id not in self.babies:
             raise KeyError(baby_id)
@@ -150,27 +151,10 @@ class BabyLogStore:
                 for key, value in changes.items():
                     tx.set_baby_setting(baby_id, key, value)
 
-        async with self.write_lock:
+        async with self.access.writing():
             await self._run(run)
         self.settings[baby_id] = {**self.settings.get(baby_id, {}), **changes}
         return self.baby_settings(baby_id)
-
-    # MARK: backups
-
-    async def async_hold_writes(self) -> None:
-        """Wait for a running write to finish, then hold new ones until
-        `release_writes` (a backup is copying the database file)."""
-        if self._held:
-            return
-        await self.write_lock.acquire()
-        self._held = True
-
-    def release_writes(self) -> bool:
-        if not self._held:
-            return False
-        self._held = False
-        self.write_lock.release()
-        return True
 
     # MARK: listeners
 
@@ -216,7 +200,11 @@ class BabyLogStore:
             last_diaper=self.latest(baby_id, [KIND_DIAPER]),
             last_poop=self.latest(baby_id, [KIND_DIAPER], pooped=True),
             totals=today_totals(
-                self.between(baby_id, day_start - timedelta(days=BASELINE_DAYS), day_start + timedelta(days=1)),
+                self.between(
+                    baby_id,
+                    day_start - timedelta(days=BASELINE_DAYS),
+                    day_start + timedelta(days=1),
+                ),
                 today,
                 tz,
             ),
@@ -259,10 +247,12 @@ class BabyLogStore:
         tx.set_baby(baby_id, babies[baby_id])
         return True
 
-    async def _async_write(self, func: Callable[[Transaction, dict[str, str]], tuple[bool, Any]]) -> Any:
+    async def _async_write(
+        self, func: Callable[[Transaction, dict[str, str]], tuple[bool, Any]]
+    ) -> Any:
         """Run `func(tx, babies)` in one transaction. It returns (changed,
         result); a change stamps `last_sync` and refreshes the entities."""
-        async with self.write_lock:
+        async with self.access.writing():
 
             def run() -> tuple[bool, Any, dict[str, str], datetime]:
                 babies = dict(self.babies)
@@ -303,7 +293,9 @@ class BabyLogStore:
 
         return await self._async_write(run)
 
-    async def async_delete(self, ids: Iterable[str], deleted_at: datetime | None = None) -> dict[str, list[str]]:
+    async def async_delete(
+        self, ids: Iterable[str], deleted_at: datetime | None = None
+    ) -> dict[str, list[str]]:
         """Soft delete: a new version with `deleted_at` (and `modified_at`) set
         to `deleted_at`, defaulting to now. Already-deleted and unknown ids are
         reported but not an error, so the client can always mark them synced."""
@@ -311,7 +303,12 @@ class BabyLogStore:
         ids = list(ids)
 
         def run(tx: Transaction, babies: dict[str, str]) -> tuple[bool, dict[str, list[str]]]:
-            out: dict[str, list[str]] = {"deleted": [], "already_deleted": [], "missing": [], "stale": []}
+            out: dict[str, list[str]] = {
+                "deleted": [],
+                "already_deleted": [],
+                "missing": [],
+                "stale": [],
+            }
             for record_id in ids:
                 raw = tx.record(record_id)
                 if raw is None:
@@ -320,7 +317,10 @@ class BabyLogStore:
                 current = Record.from_dict(raw)
                 if current.is_deleted:
                     out["already_deleted"].append(record_id)
-                elif self._write(tx, replace(current, deleted_at=when, modified_at=when), babies) == "stale":
+                elif (
+                    self._write(tx, replace(current, deleted_at=when, modified_at=when), babies)
+                    == "stale"
+                ):
                     out["stale"].append(record_id)
                 else:
                     out["deleted"].append(record_id)
@@ -354,7 +354,9 @@ class BabyLogStore:
 
         def run(tx: Transaction, babies: dict[str, str]) -> tuple[bool, dict[str, int]]:
             now = dt_util.utcnow()
-            counts = dict.fromkeys(("imported", "updated", "unchanged", "skipped", "deleted", "versions"), 0)
+            counts = dict.fromkeys(
+                ("imported", "updated", "unchanged", "skipped", "deleted", "versions"), 0
+            )
             self._set_baby(tx, babies, baby_id, name)
             for version in versions:
                 counts["versions"] += tx.archive(_row(version))
@@ -369,7 +371,9 @@ class BabyLogStore:
                 elif current.same_content(record):
                     counts["unchanged"] += 1
                 else:
-                    self._write(tx, replace(record, modified_at=max(now, current.modified_at)), babies)
+                    self._write(
+                        tx, replace(record, modified_at=max(now, current.modified_at)), babies
+                    )
                     counts["updated"] += 1
             if replace_all:
                 in_file = {r.id for r in incoming}
@@ -414,7 +418,9 @@ class BabyLogStore:
             comment=(caption or "").strip() or None,
         )
 
-        def run(tx: Transaction, babies: dict[str, str]) -> tuple[bool, tuple[Record, dict[str, Any]]]:
+        def run(
+            tx: Transaction, babies: dict[str, str]
+        ) -> tuple[bool, tuple[Record, dict[str, Any]]]:
             if (raw := tx.record(record_id)) is not None:
                 existing = tx.photo(record_id)
                 if raw["kind"] != KIND_PHOTO or existing is None:
@@ -458,7 +464,9 @@ class BabyLogStore:
             if raw is None or raw["deleted_at"] is not None:
                 raise KeyError(record_id)
             current = Record.from_dict(raw)
-            updated = replace(current, **changes, modified_at=max(dt_util.utcnow(), current.modified_at))
+            updated = replace(
+                current, **changes, modified_at=max(dt_util.utcnow(), current.modified_at)
+            )
             if updated.same_content(current):
                 return False, current
             self._write(tx, updated, babies)
@@ -600,7 +608,11 @@ class BabyLogStore:
 
             def render(r: Record) -> dict[str, Any]:
                 if summary:
-                    out = {"id": r.id, "modified_at": r.modified_at.isoformat(), "deleted_at": _iso(r.deleted_at)}
+                    out = {
+                        "id": r.id,
+                        "modified_at": r.modified_at.isoformat(),
+                        "deleted_at": _iso(r.deleted_at),
+                    }
                 else:
                     out = r.as_dict()
                 if include_history:

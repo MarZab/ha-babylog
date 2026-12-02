@@ -17,10 +17,9 @@ from datetime import datetime
 from typing import Any
 import uuid
 
-import voluptuous as vol
-
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
+import voluptuous as vol
 
 from .const import ALL_KINDS
 from .record import Record, as_utc
@@ -163,6 +162,9 @@ def parse_backup(data: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         # Swift's `UUID().uuidString` is upper-case; match it for new ids.
         record_id = entry.get("id") or str(uuid.uuid4()).upper()
         records.append(
-            {**record(entry, record_id), "history": [record(v, record_id) for v in entry.get("history", [])]}
+            {
+                **record(entry, record_id),
+                "history": [record(v, record_id) for v in entry.get("history", [])],
+            }
         )
     return backup, records
