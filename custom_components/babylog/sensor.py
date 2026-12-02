@@ -154,7 +154,7 @@ def _next_event_attrs(c: Ctx) -> dict[str, Any]:
         # when the baby woke from the last nap
         "last_nap_at": _iso(nap.end) if nap else None,
         "last_nap_started_at": _iso(nap.start) if nap else None,
-        "last_nap_minutes": round(nap.minutes) if nap else None,
+        "last_nap_minutes": round(nap.minutes) if nap and nap.minutes is not None else None,
         # when the last night ended (morning wake-up), once the night is over
         "last_night_at": _iso(night.wake) if night else None,
         "last_night_bedtime": _iso(night.bed) if night else None,
