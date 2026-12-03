@@ -12,4 +12,8 @@ Diagnostics and system health show the database's size and schema version (never
 A database written by an older version is copied next to it (`<name>.schema<N>.<time>.db`) before
 it is upgraded; one written by a newer version is refused, untouched. Errors are translated.
 
+Assist can tell how a baby is doing (`babylog__status`: feeding, sleep, diapers, today's totals,
+the predicted next feed and sleep, in local time) once one of the baby's entities is exposed to
+it.
+
 HACS installs it from the release's `babylog.zip` (the integration with its panel).
