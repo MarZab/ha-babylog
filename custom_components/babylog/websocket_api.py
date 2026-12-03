@@ -38,6 +38,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 import voluptuous as vol
 
+from ._kit.websocket import async_register as async_register_commands, command
 from .const import ALL_KINDS, KIND_COMMENT, KIND_PHOTO, SESSION_KINDS
 from .photos import photo_out
 from .predict import FORECAST_HOURS, forecast, predict
@@ -66,7 +67,8 @@ TOTAL_KEYS = (
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
-    for command in (
+    async_register_commands(
+        hass,
         ws_babies,
         ws_day,
         ws_days,
@@ -80,8 +82,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_entry_add,
         ws_entry_update,
         ws_entry_delete,
-    ):
-        websocket_api.async_register_command(hass, command)
+    )
 
 
 # MARK: helpers
@@ -152,8 +153,7 @@ async def _run(hass: HomeAssistant, func: Any, *args: Any) -> Any:
 # MARK: reads
 
 
-@websocket_api.websocket_command({vol.Required("type"): "babylog/babies"})
-@websocket_api.async_response
+@command({vol.Required("type"): "babylog/babies"})
 async def ws_babies(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
@@ -181,14 +181,13 @@ async def ws_babies(
     connection.send_result(msg["id"], {"babies": await _run(hass, read)})
 
 
-@websocket_api.websocket_command(
+@command(
     {
         vol.Required("type"): "babylog/day",
         vol.Optional("baby_id"): cv.string,
         vol.Optional("date"): cv.date,
     }
 )
-@websocket_api.async_response
 async def ws_day(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
@@ -242,7 +241,7 @@ async def ws_day(
     connection.send_result(msg["id"], await _run(hass, read))
 
 
-@websocket_api.websocket_command(
+@command(
     {
         vol.Required("type"): "babylog/days",
         vol.Optional("baby_id"): cv.string,
@@ -250,7 +249,6 @@ async def ws_day(
         vol.Optional("limit", default=14): vol.All(vol.Coerce(int), vol.Range(min=1, max=62)),
     }
 )
-@websocket_api.async_response
 async def ws_days(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
@@ -291,7 +289,7 @@ def _cursor(value: str) -> tuple[datetime, str]:
         raise vol.Invalid("expected a cursor from a previous answer") from err
 
 
-@websocket_api.websocket_command(
+@command(
     {
         vol.Required("type"): "babylog/journal",
         vol.Optional("baby_id"): cv.string,
@@ -299,7 +297,6 @@ def _cursor(value: str) -> tuple[datetime, str]:
         vol.Optional("limit", default=30): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
     }
 )
-@websocket_api.async_response
 async def ws_journal(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
@@ -345,7 +342,7 @@ def _period_next(d: date, period: str) -> date:
     return d + timedelta(days=1)
 
 
-@websocket_api.websocket_command(
+@command(
     {
         vol.Required("type"): "babylog/statistics",
         vol.Optional("baby_id"): cv.string,
@@ -354,7 +351,6 @@ def _period_next(d: date, period: str) -> date:
         vol.Optional("count"): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
     }
 )
-@websocket_api.async_response
 async def ws_statistics(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
@@ -447,7 +443,7 @@ def _text(value: Any) -> str:
     return text
 
 
-@websocket_api.websocket_command(
+@command(
     {
         vol.Required("type"): "babylog/comment/add",
         vol.Optional("baby_id"): cv.string,
@@ -455,7 +451,6 @@ def _text(value: Any) -> str:
         vol.Required("text"): _text,
     }
 )
-@websocket_api.async_response
 async def ws_comment_add(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
@@ -496,7 +491,7 @@ async def _edit(
         connection.send_error(msg["id"], "not_found", f"No journal entry {msg['entry_id']}")
 
 
-@websocket_api.websocket_command(
+@command(
     {
         vol.Required("type"): "babylog/comment/update",
         vol.Optional(
@@ -507,7 +502,6 @@ async def _edit(
         vol.Optional("text"): _text,
     }
 )
-@websocket_api.async_response
 async def ws_comment_update(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
@@ -522,14 +516,13 @@ async def ws_comment_update(
     await _edit(connection, msg, **changes)
 
 
-@websocket_api.websocket_command(
+@command(
     {
         vol.Required("type"): "babylog/comment/delete",
         vol.Optional("baby_id"): cv.string,
         vol.Required("entry_id"): cv.string,
     }
 )
-@websocket_api.async_response
 async def ws_comment_delete(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
@@ -593,7 +586,7 @@ def _check(r: Record) -> str | None:
     return None
 
 
-@websocket_api.websocket_command(
+@command(
     {
         vol.Required("type"): "babylog/entries",
         vol.Optional("baby_id"): cv.string,
@@ -602,7 +595,6 @@ def _check(r: Record) -> str | None:
         vol.Optional("limit", default=50): vol.All(vol.Coerce(int), vol.Range(min=1, max=200)),
     }
 )
-@websocket_api.async_response
 async def ws_entries(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
@@ -628,7 +620,7 @@ async def ws_entries(
     connection.send_result(msg["id"], await _run(hass, read))
 
 
-@websocket_api.websocket_command(
+@command(
     {
         vol.Required("type"): "babylog/entry/add",
         vol.Optional("baby_id"): cv.string,
@@ -639,7 +631,6 @@ async def ws_entries(
         **ENTRY_FIELDS,
     }
 )
-@websocket_api.async_response
 async def ws_entry_add(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
@@ -665,7 +656,7 @@ async def ws_entry_add(
     connection.send_result(msg["id"], _entry_out(record, _tz()))
 
 
-@websocket_api.websocket_command(
+@command(
     {
         vol.Required("type"): "babylog/entry/update",
         vol.Optional("baby_id"): cv.string,
@@ -674,7 +665,6 @@ async def ws_entry_add(
         **ENTRY_FIELDS,
     }
 )
-@websocket_api.async_response
 async def ws_entry_update(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
@@ -702,14 +692,13 @@ async def ws_entry_update(
     )
 
 
-@websocket_api.websocket_command(
+@command(
     {
         vol.Required("type"): "babylog/entry/delete",
         vol.Optional("baby_id"): cv.string,
         vol.Required("entry_id"): cv.string,
     }
 )
-@websocket_api.async_response
 async def ws_entry_delete(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
@@ -726,14 +715,13 @@ async def ws_entry_delete(
     connection.send_result(msg["id"], result)
 
 
-@websocket_api.websocket_command(
+@command(
     {
         vol.Required("type"): "babylog/baby/settings",
         vol.Optional("baby_id"): cv.string,
         vol.Optional("breastfeeding"): cv.boolean,
     }
 )
-@websocket_api.async_response
 async def ws_baby_settings(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:

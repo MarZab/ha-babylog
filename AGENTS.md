@@ -36,8 +36,8 @@ keep `custom_components/babylog/quality_scale.yaml` current.
    database stays in `/config/babylog/` so Home Assistant backups include it. The app's backup
    format (import and export) stays compatible with the Junior app.
 3. **The pairing link only syncs the baby log**: it never gives the phone a Home Assistant token.
-4. The panel is plain ES modules in `frontend/public/`, not on the kit's Lit `KitPanel`, and
-   registers itself in `__init__.py` (not `_kit/panel.py`).
+4. The panel is plain ES modules in `frontend/public/`, not on the kit's Lit `KitPanel`; it is
+   served and registered through `_kit/panel.py` (`__init__.py`).
 
 ## Checks
 
