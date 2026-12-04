@@ -1,5 +1,5 @@
-default_config:
-
+# No default_config: Home Assistant loads its UI, Settings and backups anyway, and the
+# manifest's dependencies load themselves (the recorder: configured below).
 homeassistant:
   name: Junior Dev
   unit_system: metric
