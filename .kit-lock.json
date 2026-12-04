@@ -76,7 +76,7 @@
     "tools/kit/scripts/devha.py": "75fc4fbe2a252ba0",
     "tools/kit/scripts/ha_upgrade.py": "d629c0bfa5d6e82d",
     "tools/kit/scripts/kit.py": "3ab5e5645cecd60c",
-    "tools/kit/scripts/kit_status.py": "006ed5f690056593",
+    "tools/kit/scripts/kit_status.py": "db817d512109835b",
     "tools/kit/scripts/kitlock.py": "7efe2533b7efa90c",
     "tools/kit/scripts/panel_check.py": "14fd60d25e91d995",
     "tools/kit/scripts/release.py": "fcc234cf1f3c03ea",

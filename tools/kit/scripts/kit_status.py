@@ -18,6 +18,37 @@ import kitlock  # next to this file
 # The kit's releases: the Home Assistant release they are for (v2026.12.0), and a fourth number
 # for kit changes before the next one (v2026.12.0.1).
 TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$")
+# A component updated to a commit (kit:update -- --vcs-ref <commit> or main): copier records it
+# as git describe does, the release before it and how many commits after (v2026.12.0-3-g5cbcc88).
+AFTER = re.compile(r"^(?P<tag>v[\d.]+)-(?P<ahead>\d+)-g(?P<commit>[0-9a-f]+)$")
+
+
+def version(tag: str) -> tuple[int, ...]:
+    found = TAG.match(tag)
+    assert found
+    return tuple(int(n or 0) for n in found.groups())
+
+
+def newest_line(current: str, newest: str) -> str:
+    """What the newest release means for the version this component follows."""
+    after = AFTER.match(current)
+    if after and TAG.match(after["tag"]):
+        base, ahead = after["tag"], int(after["ahead"])
+        if version(newest) > version(base):
+            return f"newest     {newest}: mise run kit:update"
+        return (
+            f"newest     {newest}; this is {ahead} kit commit{'s' * (ahead != 1)} after "
+            f"{base} ({after['commit']}): update with mise run kit:update -- --vcs-ref main "
+            "(or a commit) until a newer release"
+        )
+    if not TAG.match(current):
+        return (
+            f"newest     {newest}; {current} is not a release: "
+            f"mise run kit:update -- --vcs-ref {newest}"
+        )
+    if version(newest) > version(current):
+        return f"newest     {newest}: mise run kit:update"
+    return f"newest     {newest} (up to date)"
 
 
 def remote(src: str) -> str:
@@ -36,12 +67,6 @@ def newest_tag(src: str) -> str | None:
         return None
     tags = [line.rsplit("/", 1)[-1] for line in r.stdout.splitlines()]
     released = [t for t in tags if TAG.match(t)]
-
-    def version(tag: str) -> tuple[int, ...]:
-        found = TAG.match(tag)
-        assert found
-        return tuple(int(n or 0) for n in found.groups())
-
     return max(released, key=version, default=None)
 
 
@@ -56,10 +81,8 @@ def main() -> int:
     newest = newest_tag(src)
     if newest is None:
         print("newest     unknown (no release tags, or the template cannot be reached)")
-    elif newest == current:
-        print(f"newest     {newest} (up to date)")
     else:
-        print(f"newest     {newest}: mise run kit:update")
+        print(newest_line(current, newest))
     changed = kitlock.edited(root, lock, have)
     if changed:
         print("edited here (change them in the template instead):")
