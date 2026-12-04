@@ -10,7 +10,7 @@ sync over a pairing webhook, sensors per baby, predictions, the Junior sidebar p
 The shipped product is `custom_components/babylog/`. Everything else is developer tooling.
 
 Read [tools/kit/AGENTS.md](tools/kit/AGENTS.md) first: it describes the tooling, the shared code and
-the files that come from ha-component-kit. This file holds what is particular to
+the files that come from ha-integration-kit. This file holds what is particular to
 Junior Baby Log, and wins when the two disagree.
 
 ## Home Assistant conventions

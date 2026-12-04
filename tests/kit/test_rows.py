@@ -1,4 +1,4 @@
-"""Tests of the table helpers (_kit/rows.py), from ha-component-kit.
+"""Tests of the table helpers (_kit/rows.py), from ha-integration-kit.
 
 Do not edit: `mise run kit:update` replaces this folder.
 """

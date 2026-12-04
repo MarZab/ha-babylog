@@ -2,7 +2,7 @@
   "name": "babylog-frontend",
   "private": true,
   "type": "module",
-  "description": "The Junior Baby Log panel (from ha-component-kit: mise run frontend:build, frontend:test)",
+  "description": "The Junior Baby Log panel (from ha-integration-kit: mise run frontend:build, frontend:test)",
   "dependencies": {
     "lit": "^3.3.3"
   },

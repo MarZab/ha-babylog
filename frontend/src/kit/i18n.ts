@@ -1,4 +1,4 @@
-// The panel's texts in the user's language (from ha-component-kit; do not edit, `mise run
+// The panel's texts in the user's language (from ha-integration-kit; do not edit, `mise run
 // kit:update` replaces frontend/src/kit/).
 //
 //   const TEXTS = {

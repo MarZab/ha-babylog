@@ -1,4 +1,4 @@
-"""Tests of the actions kit (_kit/services.py), from ha-component-kit.
+"""Tests of the actions kit (_kit/services.py), from ha-integration-kit.
 
 Do not edit: `mise run kit:update` replaces this folder.
 """

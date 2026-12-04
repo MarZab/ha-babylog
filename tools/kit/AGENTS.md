@@ -1,16 +1,16 @@
-# Agent instructions from ha-component-kit
+# Agent instructions from ha-integration-kit
 
-<!-- Generated from the kit's documentation (docs/ in ha-component-kit, tools/docs.py):
+<!-- Generated from the kit's documentation (docs/ in ha-integration-kit, tools/docs.py):
      `mise run kit:update` rewrites this file. -->
 
-This repository is a Home Assistant custom integration made from ha-component-kit. This
+This repository is a Home Assistant custom integration made from ha-integration-kit. This
 file is the kit's and `mise run kit:update` rewrites it. The integration's own
 instructions are in `AGENTS.md` at the root, and they win when the two disagree. The kit's
 features this component has are listed in `kit.toml`; rules about a feature it does not have do
 not apply.
 
-Documentation, with every rule below explained: https://marzab.github.io/ha-component-kit/ (all of it in one file:
-https://marzab.github.io/ha-component-kit/llms-full.txt).
+Documentation, with every rule below explained: https://marzab.github.io/ha-integration-kit/ (all of it in one file:
+https://marzab.github.io/ha-integration-kit/llms-full.txt).
 
 ## Commands
 
@@ -36,7 +36,7 @@ mise run frontend:type    # TypeScript check of the frontend (tsc --noEmit) [pan
 mise run hassfest         # Validate with hassfest of the latest HA, as CI does
 mise run kit:ha           # Move tests and dev HA to another Home Assistant
 mise run kit:status       # Kit version, newest release, edited kit files
-mise run kit:update       # Pull ha-component-kit's changes (copier update)
+mise run kit:update       # Pull ha-integration-kit's changes (copier update)
 mise run lint             # ruff check and format check, workflow audit
 mise run release          # Show the version, or release one (VERSION|patch|minor|...)
 mise run setup            # Install the dev tools; test installs the rest on first use
@@ -47,17 +47,17 @@ mise run type             # mypy --strict on the integration
 ## Start a component
 
 - Never edit `.copier-answers.yml` by hand; `mise run kit:update` changes it.
-- A change the kit needs goes into the ha-component-kit repository, then `mise run kit:update`
+- A change the kit needs goes into the ha-integration-kit repository, then `mise run kit:update`
   here; never patch kit files in the component.
 
-More: https://marzab.github.io/ha-component-kit/start/
+More: https://marzab.github.io/ha-integration-kit/start/
 
 ## Features
 
 - The kit's features are listed in `kit.toml`; to use one the component does not have (for
   example `_kit/access.py` without `grants`), add it there and run `mise run kit:update`.
 
-More: https://marzab.github.io/ha-component-kit/features/
+More: https://marzab.github.io/ha-integration-kit/features/
 
 ## Who owns what
 
@@ -65,7 +65,7 @@ More: https://marzab.github.io/ha-component-kit/features/
   with a panel `frontend/src/kit/`, `frontend/test/kit/`, `vite.config.ts` and `tsconfig.json`.
   Also `.github/workflows/` (add workflows of your own next to them, under other names). Never
   edit them here, and never add files to those folders: `tests/kit/test_kit.py` fails (their
-  hashes are in `.kit-lock.json`). A change they need goes into ha-component-kit; then
+  hashes are in `.kit-lock.json`). A change they need goes into ha-integration-kit; then
   `mise run kit:update`.
 - **Rendered from the kit's template and merged on update:** `mise.toml`, `pyproject.toml`,
   `.gitignore`. Small local additions are fine, such as a requirement in the `test` group, a
@@ -81,7 +81,7 @@ More: https://marzab.github.io/ha-component-kit/features/
   for them in `tools/scripts/`, its dev Home Assistant settings in `tools/`.
 - `.copier-answers.yml` records the kit version and the answers. Never edit it by hand.
 
-More: https://marzab.github.io/ha-component-kit/ownership/
+More: https://marzab.github.io/ha-integration-kit/ownership/
 
 ## WebSocket commands
 
@@ -89,7 +89,7 @@ More: https://marzab.github.io/ha-component-kit/ownership/
   updates: the handler gets `send(data)` and returns how to stop), `async_register` in
   `async_setup` (needs `websocket_api` in the manifest's dependencies).
 
-More: https://marzab.github.io/ha-component-kit/backend/websocket/
+More: https://marzab.github.io/ha-integration-kit/backend/websocket/
 
 ## Actions
 
@@ -97,7 +97,7 @@ More: https://marzab.github.io/ha-component-kit/backend/websocket/
   `async_register` (in `async_setup`), `loaded_runtime_data` (Home Assistant's translated error
   when the entry is not loaded). Every action is in `services.yaml` and `translations/en.json`.
 
-More: https://marzab.github.io/ha-component-kit/backend/actions/
+More: https://marzab.github.io/ha-integration-kit/backend/actions/
 
 ## A database (database feature)
 
@@ -117,7 +117,7 @@ More: https://marzab.github.io/ha-component-kit/backend/actions/
   then upgraded in one transaction, a newer one refused untouched; rollback journal and full
   sync. `database_info` for diagnostics and system health.
 
-More: https://marzab.github.io/ha-component-kit/backend/database/
+More: https://marzab.github.io/ha-integration-kit/backend/database/
 
 ## Grants (grants feature)
 
@@ -137,7 +137,7 @@ More: https://marzab.github.io/ha-component-kit/backend/database/
   entity states, events, files and backups, or an admin's automations: show only counts in
   entities, keep events short.
 
-More: https://marzab.github.io/ha-component-kit/backend/grants/
+More: https://marzab.github.io/ha-integration-kit/backend/grants/
 
 ## Assist tools (assist feature)
 
@@ -146,7 +146,7 @@ More: https://marzab.github.io/ha-component-kit/backend/grants/
   llm_context)` to offer them only to an assistant the user exposed one of the integration's
   entities to.
 
-More: https://marzab.github.io/ha-component-kit/backend/assist/
+More: https://marzab.github.io/ha-integration-kit/backend/assist/
 
 ## Backend utilities (entities feature)
 
@@ -157,7 +157,7 @@ More: https://marzab.github.io/ha-component-kit/backend/assist/
   entity ids (its database, options, its own entities' unique ids with
   `async_rename_unique_ids`) rewrites them, or it points at an id that no longer exists.
 
-More: https://marzab.github.io/ha-component-kit/backend/utilities/
+More: https://marzab.github.io/ha-integration-kit/backend/utilities/
 
 ## The panel (panel feature)
 
@@ -168,7 +168,7 @@ More: https://marzab.github.io/ha-component-kit/backend/utilities/
 - Use Home Assistant's `ha-*` elements and theme variables; `mise run dev:panel` fails when an
   element the panel uses is not loaded. Built files are not committed.
 
-More: https://marzab.github.io/ha-component-kit/frontend/panel/
+More: https://marzab.github.io/ha-integration-kit/frontend/panel/
 
 ## Frontend utilities (panel feature)
 
@@ -185,7 +185,7 @@ More: https://marzab.github.io/ha-component-kit/frontend/panel/
 - Frontend tests are in `frontend/test/` (Vitest, happy-dom), using `fakeHass()`, `mount()` and
   `settle()` from `frontend/test/kit/`.
 
-More: https://marzab.github.io/ha-component-kit/frontend/utilities/
+More: https://marzab.github.io/ha-integration-kit/frontend/utilities/
 
 ## Tasks
 
@@ -198,7 +198,7 @@ More: https://marzab.github.io/ha-component-kit/frontend/utilities/
   most 60 characters), so they run on Windows too. No `tools/tasks.toml`, no `.toml` files in
   `tools/kit/` or `tools/tasks/`; the kit's tasks are its files in `tools/kit/`.
 
-More: https://marzab.github.io/ha-component-kit/tasks/
+More: https://marzab.github.io/ha-integration-kit/tasks/
 
 ## The dev Home Assistant
 
@@ -211,7 +211,7 @@ More: https://marzab.github.io/ha-component-kit/tasks/
   `devenv.prepare()`, not a client of their own; browser checks run through
   `devenv.playwright(script, *args)`.
 
-More: https://marzab.github.io/ha-component-kit/dev/
+More: https://marzab.github.io/ha-integration-kit/dev/
 
 ## Python
 
@@ -230,7 +230,7 @@ More: https://marzab.github.io/ha-component-kit/dev/
   `translation_domain=DOMAIN`, a `translation_key` from `exceptions` in `translations/en.json`
   and `translation_placeholders`. Repair issues use `issues.<key>` (title and description).
 
-More: https://marzab.github.io/ha-component-kit/python/
+More: https://marzab.github.io/ha-integration-kit/python/
 
 ## Testing
 
@@ -249,7 +249,7 @@ More: https://marzab.github.io/ha-component-kit/python/
   language), translated exceptions and repair issues, actions in `services.yaml`, pins against
   Home Assistant's, `hacs.json`'s minimum, and `kit.toml` against the kit's files.
 
-More: https://marzab.github.io/ha-component-kit/testing/
+More: https://marzab.github.io/ha-integration-kit/testing/
 
 ## Releases and CI
 
@@ -260,7 +260,7 @@ More: https://marzab.github.io/ha-component-kit/testing/
 - With a change Home Assistant can see, also run `mise run hassfest`, and `mise run dev:install`
   (plus `mise run dev:panel` with a panel) against the dev Home Assistant.
 
-More: https://marzab.github.io/ha-component-kit/release/
+More: https://marzab.github.io/ha-integration-kit/release/
 
 ## Before you finish
 

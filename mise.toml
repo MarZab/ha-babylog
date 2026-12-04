@@ -1,4 +1,4 @@
-# From ha-component-kit (.copier-answers.yml): `mise run kit:update` rewrites this file.
+# From ha-integration-kit (.copier-answers.yml): `mise run kit:update` rewrites this file.
 #
 #   mise install       Python, uv and node at the pinned versions
 #   mise run setup     install the dev dependencies

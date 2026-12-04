@@ -1,4 +1,4 @@
-"""Shared code from ha-component-kit (github.com/MarZab/ha-component-kit).
+"""Shared code from ha-integration-kit (github.com/MarZab/ha-integration-kit).
 
 Do not edit: `mise run kit:update` replaces this folder, and tests/kit/test_kit.py fails
 when it differs from the template's version (.kit-lock.json). Change it in the template instead.

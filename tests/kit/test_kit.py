@@ -1,4 +1,4 @@
-"""Tests from ha-component-kit.
+"""Tests from ha-integration-kit.
 
 Do not edit: `mise run kit:update` replaces this folder.
 """
@@ -46,7 +46,7 @@ def test_kit_file_is_the_template_version(path: str) -> None:
     assert file.is_file(), f"{path} (from the template) is missing: mise run kit:update"
     assert kitlock.digest(file) == _kit_files()[path], (
         f"{path} differs from the template's version: change it in the template "
-        "(github.com/MarZab/ha-component-kit) and run mise run kit:update"
+        "(github.com/MarZab/ha-integration-kit) and run mise run kit:update"
     )
 
 

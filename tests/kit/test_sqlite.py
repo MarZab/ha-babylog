@@ -1,4 +1,4 @@
-"""Tests of the SQLite kit (_kit/sqlite.py), from ha-component-kit.
+"""Tests of the SQLite kit (_kit/sqlite.py), from ha-integration-kit.
 
 Do not edit: `mise run kit:update` replaces this folder.
 """

@@ -1,4 +1,4 @@
-// A sidebar panel's base element (from ha-component-kit; do not edit, `mise run
+// A sidebar panel's base element (from ha-integration-kit; do not edit, `mise run
 // kit:update` replaces frontend/src/kit/).
 //
 //   export class MyPanel extends KitPanel {

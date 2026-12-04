@@ -1,4 +1,4 @@
-"""Tests of the integration's actions, from ha-component-kit.
+"""Tests of the integration's actions, from ha-integration-kit.
 
 Do not edit: `mise run kit:update` replaces this folder.
 """

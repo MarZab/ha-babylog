@@ -1,4 +1,4 @@
-// From ha-component-kit (do not edit, `mise run kit:update` replaces it).
+// From ha-integration-kit (do not edit, `mise run kit:update` replaces it).
 // Builds every frontend/src/*.ts into custom_components/<DOMAIN>/frontend/<name>.js (Lit bundled,
 // shared code in chunks/), the folder _kit/panel.py serves under a content hash; frontend/public/
 // is copied as is (plain JS pages until they are ported). Tests: Vitest in happy-dom.

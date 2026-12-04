@@ -1,4 +1,4 @@
-// Home Assistant's elements as typed functions (from ha-component-kit; do not edit,
+// Home Assistant's elements as typed functions (from ha-integration-kit; do not edit,
 // `mise run kit:update` replaces frontend/src/kit/). Props are checked by tsc, which property
 // bindings in an html`` template are not; each returns a template with the kit element
 // (elements.ts, controls.ts) that draws Home Assistant's own element, or a native one. The

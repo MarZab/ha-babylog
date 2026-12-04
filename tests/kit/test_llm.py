@@ -1,4 +1,4 @@
-"""Tests of the Assist tools kit (_kit/llm.py), from ha-component-kit.
+"""Tests of the Assist tools kit (_kit/llm.py), from ha-integration-kit.
 
 Do not edit: `mise run kit:update` replaces this folder.
 """

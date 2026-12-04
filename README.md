@@ -293,7 +293,7 @@ Record:
 
 ## Development
 
-Made from [ha-component-kit](https://github.com/MarZab/ha-component-kit): its tooling
+Made from [ha-integration-kit](https://github.com/MarZab/ha-integration-kit): its tooling
 and shared code (`tools/kit/`, `custom_components/babylog/_kit/`, `tests/kit/`, the frontend
 kit) come from there and are updated with `mise run kit:update`. Babylog's own tooling is
 in the rest of `tools/` (see `tools/README.md`).

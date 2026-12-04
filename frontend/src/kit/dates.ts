@@ -1,4 +1,4 @@
-// Dates and times in Home Assistant's time zone (from ha-component-kit; do not edit,
+// Dates and times in Home Assistant's time zone (from ha-integration-kit; do not edit,
 // `mise run kit:update` replaces frontend/src/kit/).
 //
 // A date is a "YYYY-MM-DD" string, local to the time zone the user sees (timeZone(hass)). Day

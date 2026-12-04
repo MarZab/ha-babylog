@@ -1,4 +1,4 @@
-"""Fixtures from ha-component-kit, loaded by tests/conftest.py.
+"""Fixtures from ha-integration-kit, loaded by tests/conftest.py.
 
 Do not edit: `mise run kit:update` replaces this folder. Add fixtures in tests/conftest.py.
 

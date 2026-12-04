@@ -1,4 +1,4 @@
-// Test helpers from ha-component-kit (do not edit, `mise run kit:update` replaces
+// Test helpers from ha-integration-kit (do not edit, `mise run kit:update` replaces
 // frontend/test/kit/).
 //
 //   const hass = fakeHass({ "my/get": () => ({ value: 1 }) });

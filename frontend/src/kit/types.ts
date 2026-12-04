@@ -1,4 +1,4 @@
-// What a panel uses of Home Assistant's frontend objects (from ha-component-kit; do not
+// What a panel uses of Home Assistant's frontend objects (from ha-integration-kit; do not
 // edit, `mise run kit:update` replaces frontend/src/kit/). Only the parts our panels need:
 // add here, in the template, when a panel needs more.
 

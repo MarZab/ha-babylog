@@ -1,4 +1,4 @@
-// Home Assistant's elements behind small kit elements (from ha-component-kit; do not edit,
+// Home Assistant's elements behind small kit elements (from ha-integration-kit; do not edit,
 // `mise run kit:update` replaces frontend/src/kit/). Each draws Home Assistant's own element
 // when the page has it (a panel's page does: Home Assistant's frontend defines them), a native
 // one otherwise (tests, a page of our own, ha-textarea until some page loads it). They behave

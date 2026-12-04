@@ -1,4 +1,4 @@
-// Form controls (from ha-component-kit; do not edit, `mise run kit:update` replaces
+// Form controls (from ha-integration-kit; do not edit, `mise run kit:update` replaces
 // frontend/src/kit/): Home Assistant's own elements when the page has them (a panel's page does
 // once Home Assistant's frontend has loaded them), native ones otherwise (tests, a page of our
 // own). Panels use them through ui.ts's Select and Button, never by tag name:

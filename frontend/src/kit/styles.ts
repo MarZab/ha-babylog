@@ -1,4 +1,4 @@
-// Shared styles on Home Assistant's theme variables (from ha-component-kit; do not edit,
+// Shared styles on Home Assistant's theme variables (from ha-integration-kit; do not edit,
 // `mise run kit:update` replaces frontend/src/kit/). Add them to a panel's styles:
 //   static styles = [KitPanel.styles, cardStyles, buttonStyles, css`...`];
 

@@ -1,4 +1,4 @@
-// The kit's element names (from ha-component-kit; do not edit, `mise run kit:update` replaces
+// The kit's element names (from ha-integration-kit; do not edit, `mise run kit:update` replaces
 // frontend/src/kit/). Custom element names are global to the page and every integration bundles
 // its own copy of the kit, so each registers its elements under its own domain: pantry's are
 // pantry-kit-button, pantry-kit-select, ... (vite.config.ts sets __KIT_DOMAIN__ when it builds);

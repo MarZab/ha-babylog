@@ -1,4 +1,4 @@
-# From ha-component-kit. The dev Home Assistant for trying the integration by hand.
+# From ha-integration-kit. The dev Home Assistant for trying the integration by hand.
 # Paths are relative to the repository root (tools/kit/scripts/devenv.py sets --project-directory).
 # Start it with `mise run dev:up` (sets HA_VERSION to the Home Assistant the tests run on).
 #
