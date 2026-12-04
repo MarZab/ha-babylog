@@ -51,6 +51,9 @@ USERS: dict[str, dict[str, Any]] = {
 USER = {"name": "Dev", "username": "dev", "password": "dev", "language": "en"}  # the owner
 WAIT = 300  # seconds for Home Assistant to come up, or an integration to load
 MAX_STEPS = 20  # of a config or options flow
+# What Home Assistant's onboarding sets up by itself (its core_config step): removed again from
+# a new dev Home Assistant, which then shows only the integration under development.
+ONBOARDING_INTEGRATIONS = ("google_translate", "met", "radio_browser", "shopping_list")
 
 
 class HAError(AssertionError):
@@ -173,9 +176,27 @@ class DevHA:
         ):
             if status == 200 and not steps.get(step):
                 self.call("POST", f"/api/onboarding/{step}", payload)
+        if status == 200 and not steps.get("core_config"):
+            self.remove_onboarding_entries()
         if status == 200 and not steps.get("user"):
             self.ensure_user("user")  # a new dev Home Assistant has its non-admin user too
         return self.token
+
+    def remove_onboarding_entries(self, settle: float = 3.0) -> list[str]:
+        """Remove the config entries onboarding set up by itself (ONBOARDING_INTEGRATIONS); it
+        starts them in the background, so this waits until none has appeared for `settle`
+        seconds (at most 30). Returns the domains removed."""
+        removed: list[str] = []
+        deadline, quiet_since = time.monotonic() + 30, time.monotonic()
+        while time.monotonic() < deadline and time.monotonic() - quiet_since < settle:
+            entries = self.call("GET", "/api/config/config_entries/entry")
+            for entry in entries:
+                if entry["domain"] in ONBOARDING_INTEGRATIONS:
+                    self.call("DELETE", f"/api/config/config_entries/entry/{entry['entry_id']}")
+                    removed.append(entry["domain"])
+                    quiet_since = time.monotonic()
+            time.sleep(0.5)
+        return removed
 
     def _login_flow(self, user: str) -> str:
         """Log in through Home Assistant's login form (its API): an authorization code."""

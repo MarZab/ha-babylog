@@ -107,6 +107,11 @@ More: https://marzab.github.io/ha-component-kit/backend/actions/
   errors naming `path`); with `_kit/backup.py` (`hold_writes_during_backup`) as the
   integration's `backup.py`. Files it writes itself: temp file in the same folder, then
   `os.replace`.
+- `_kit/rows.py`: declare the tables once (`Table`, columns `text`/`integer`/`real`/`time`/
+  `day`/`flag`/`json`, `.added(version)`, `indexes`) and pass `schema(...)` and `upgrades(...)`
+  to `open_database`; write with `row()` and `insert`/`upsert`, read with `select()`, filter
+  with `Q("col < ?", value)`, `eq(...)`, `one_of(...)` (values as parameters, never in the SQL
+  text). Keep `upgrade_differences(tmp_path, SCHEMA_VERSION, *tables) == []` in the tests.
 - `_kit/sqlite.py`: `open_database(path, version, schema, upgrades)` opens the integration's
   SQLite file: schema version in `PRAGMA user_version`, an older database copied next to it and
   then upgraded in one transaction, a newer one refused untouched; rollback journal and full

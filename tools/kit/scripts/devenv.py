@@ -32,9 +32,29 @@ import subprocess
 import sys
 import tomllib
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kitlock  # next to this file
+
 SCRIPTS = Path(__file__).resolve().parent
 PLAYWRIGHT_VERSION = "1.65.3"
-FIRST_CONFIG = "default_config:\n\nhomeassistant:\n  country: US\n"
+
+
+def first_config(domain: str) -> str:
+    """The dev Home Assistant's first configuration.yaml: not default_config (some twenty more
+    integrations: discovery, cloud, the recorder with history and logbook, energy, mobile app).
+    Home Assistant loads its UI, Settings, people, backups and Assist anyway, and the manifest's
+    dependencies load themselves."""
+    return (
+        "# The dev Home Assistant's configuration: no default_config, only what Home Assistant\n"
+        "# loads anyway and the integration's manifest dependencies. Add what else you use.\n"
+        "homeassistant:\n"
+        "  country: US  # without one, Settings shows a repair\n"
+        "\n"
+        "logger:\n"
+        "  default: warning\n"
+        "  logs:\n"
+        f"    custom_components.{domain}: debug\n"
+    )
 
 
 def url() -> str:
@@ -68,7 +88,7 @@ def compose_files() -> list[str]:
 
 def prepare() -> None:
     """The settings into os.environ (for compose and child processes) and, once, a first
-    configuration.yaml with a country (Settings shows a repair without one); Home Assistant keeps
+    configuration.yaml (tools/dev-configuration.yaml, or first_config()); Home Assistant keeps
     its own after that."""
     own = Path("tools/dev_env.py")
     if own.is_file():
@@ -87,6 +107,12 @@ def prepare() -> None:
         own_config = Path("tools/dev-configuration.yaml")
         if own_config.is_file():
             text = own_config.read_text(encoding="utf-8")
+            if "default_config:" in text:
+                print(
+                    "note: tools/dev-configuration.yaml loads default_config (some twenty"
+                    " integrations more than the kit's first configuration)",
+                    file=sys.stderr,
+                )
             if "  country:" not in text:
                 print(
                     "note: tools/dev-configuration.yaml sets no homeassistant: country: "
@@ -95,7 +121,8 @@ def prepare() -> None:
                 )
             config.write_text(text, encoding="utf-8")
         else:
-            config.write_text(FIRST_CONFIG, encoding="utf-8")
+            domain = os.environ.get("DOMAIN") or kitlock.answers(Path()).get("domain", "")
+            config.write_text(first_config(domain), encoding="utf-8")
 
 
 def compose(*args: str, capture: bool = False) -> str:

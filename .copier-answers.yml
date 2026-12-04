@@ -1,5 +1,5 @@
 # Answers to ha-component-kit; `mise run kit:update` reads them. Do not edit by hand.
-_commit: v2026.12.0
+_commit: v2026.12.0.1
 _src_path: gh:MarZab/ha-component-kit
 codeowner: MarZab
 description: Home Assistant integration for the Junior baby log

@@ -1,5 +1,5 @@
 """The kit version this component follows: its version, the newest release, the
-template files edited here, and files added to the template's folders.
+kit files edited here, and files added to the kit's folders.
 
 Usage: kit_status.py   (through `mise run kit:status`; standard library only)
 """
@@ -76,22 +76,22 @@ def main() -> int:
     domain = os.environ.get("DOMAIN") or values.get("domain", "")
     lock, have = kitlock.Lock.load(root, domain), kitlock.features(root)
     current, src = values.get("_commit", "?"), values.get("_src_path", "?")
-    print(f"template   {src}")
+    print(f"kit        {src}")
     print(f"version    {current}")
     newest = newest_tag(src)
     if newest is None:
-        print("newest     unknown (no release tags, or the template cannot be reached)")
+        print("newest     unknown (no release tags, or the kit cannot be reached)")
     else:
         print(newest_line(current, newest))
     changed = kitlock.edited(root, lock, have)
     if changed:
-        print("edited here (change them in the template instead):")
+        print("edited here (change them in the kit instead):")
         print("\n".join(f"  {name}" for name in changed))
     else:
-        print("template files unchanged")
+        print("kit files unchanged")
     extra = kitlock.added(root, lock, have)
     if extra:
-        print("added to the template's folders (move them out, e.g. to tools/):")
+        print("added to the kit's folders (move them out, e.g. to tools/):")
         print("\n".join(f"  {name}" for name in extra))
     return 1 if changed or extra else 0
 
