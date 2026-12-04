@@ -2,7 +2,7 @@
   "files": {
     ".github/workflows/ci.yaml": "879845c639fb378a",
     ".github/workflows/next-home-assistant.yaml": "cb1a0b8d02aa02cf",
-    ".github/workflows/release.yaml": "861bb7e87ff2589f",
+    ".github/workflows/release.yaml": "68437ce266238bcf",
     "custom_components/{domain}/_kit/__init__.py": "c3546f366b480dd5",
     "custom_components/{domain}/_kit/access.py": "441f4c9edcdf3bf5",
     "custom_components/{domain}/_kit/backup.py": "5182f85267fb5234",

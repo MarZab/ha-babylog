@@ -73,9 +73,11 @@ jobs:
         working-directory: release
         run: |
           channel=$(cat channel)
+          # out of the folder, which holds only the release's files
+          mv notes.md "$RUNNER_TEMP/notes.md"
+          rm channel
           notes=()
-          if [ -s notes.md ]; then notes=(--notes-file notes.md); fi
-          rm channel notes.md
+          if [ -s "$RUNNER_TEMP/notes.md" ]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
           assets=()
           for file in *; do [ -f "$file" ] && assets+=("$file"); done
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${notes[@]}" "--$channel" "${assets[@]}"
