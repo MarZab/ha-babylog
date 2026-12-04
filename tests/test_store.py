@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+from dataclasses import fields
 from datetime import timedelta
 from pathlib import Path
 
 from homeassistant.core import HomeAssistant
 import pytest
 
-from custom_components.babylog.db import SCHEMA_VERSION, Database, DatabaseError, Transaction
+from custom_components.babylog._kit.rows import upgrade_differences
+from custom_components.babylog.db import (
+    RECORDS,
+    SCHEMA_VERSION,
+    TABLES,
+    Database,
+    DatabaseError,
+    Transaction,
+)
+from custom_components.babylog.record import Record
 from custom_components.babylog.store import BabyLogStore
 
 from .conftest import BABY, T0, ago, record
@@ -212,3 +222,11 @@ async def test_failed_write_changes_nothing(
     assert [r["id"] for r in (await store.async_list())["records"]] == ["A"]
     assert store.babies == {BABY: "Baby"}
     assert await store.hass.async_add_executor_job(store.db.babies) == {BABY: "Baby"}
+
+
+def test_older_databases_upgrade_to_the_current_schema(tmp_path: Path) -> None:
+    assert upgrade_differences(tmp_path, SCHEMA_VERSION, *TABLES) == []
+
+
+def test_every_record_field_has_a_column() -> None:
+    assert sorted(RECORDS.fields) == sorted(f.name for f in fields(Record))

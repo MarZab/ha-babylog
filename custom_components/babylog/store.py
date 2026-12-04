@@ -35,6 +35,7 @@ from homeassistant.util import dt as dt_util
 
 from . import photos
 from ._kit.database import DatabaseAccess
+from ._kit.rows import Q, all_of, eq, one_of
 from .const import (
     DB_FILE,
     DB_FOLDER,
@@ -47,7 +48,7 @@ from .const import (
     KIND_SLEEP,
     SESSION_KINDS,
 )
-from .db import FIELDS, Database, Transaction, to_us
+from .db import FIELDS, Database, Transaction
 from .predict import HISTORY_DAYS, Prediction, predict
 from .record import Record, as_utc
 from .totals import BASELINE_DAYS, today_totals
@@ -62,13 +63,12 @@ BABY_SETTINGS: dict[str, Any] = {"breastfeeding": True}
 # What the prediction looks back on (predict.py drops anything older).
 PREDICT_DAYS = HISTORY_DAYS
 
-_LIVE = "deleted_at IS NULL"
-_SESSIONS = "kind IN ({})".format(", ".join(f"'{k}'" for k in SESSION_KINDS))
+_LIVE = eq(deleted_at=None)
+_SESSIONS = one_of("kind", SESSION_KINDS)
 
 
-def _kinds(kinds: Iterable[str]) -> tuple[str, list[str]]:
-    kinds = list(kinds)
-    return "kind IN ({})".format(", ".join("?" for _ in kinds)), kinds
+def _live(baby_id: str) -> Q:
+    return eq(baby_id=baby_id, deleted_at=None)
 
 
 def _row(record: Record) -> dict[str, Any]:
@@ -377,7 +377,7 @@ class BabyLogStore:
                     counts["updated"] += 1
             if replace_all:
                 in_file = {r.id for r in incoming}
-                for raw in tx.select(f"baby_id = ? AND {_LIVE}", [baby_id]):
+                for raw in tx.select(_live(baby_id)):
                     current = Record.from_dict(raw)
                     if current.id not in in_file:
                         self._write(tx, replace(current, deleted_at=now, modified_at=now), babies)
@@ -477,9 +477,9 @@ class BabyLogStore:
     # MARK: queries (synchronous: call them in the executor)
 
     def _records(
-        self, where: str, params: Iterable[Any], order: str = "started_at", limit: int | None = None
+        self, where: Q, order: str = "started_at", limit: int | None = None
     ) -> list[Record]:
-        return [Record.from_dict(raw) for raw in self.db.select(where, params, order, limit)]
+        return [Record.from_dict(raw) for raw in self.db.select(where, order, limit)]
 
     def history(self, ids: Iterable[str]) -> dict[str, list[Record]]:
         """Older versions per record id, oldest first."""
@@ -487,26 +487,21 @@ class BabyLogStore:
 
     def for_baby(self, baby_id: str, include_deleted: bool = False) -> list[Record]:
         """All of a baby's records, oldest first (exports)."""
-        where = "baby_id = ?" if include_deleted else f"baby_id = ? AND {_LIVE}"
-        return self._records(where, [baby_id])
+        return self._records(eq(baby_id=baby_id) if include_deleted else _live(baby_id))
 
     def window(self, baby_id: str, since: datetime) -> list[Record]:
         """Live records started at or after `since`, plus active sessions
         started earlier, oldest first."""
-        return self._records(
-            f"baby_id = ? AND {_LIVE} AND (started_at >= ? OR (ended_at IS NULL AND {_SESSIONS}))",
-            [baby_id, to_us(since)],
-        )
+        running = eq(ended_at=None) & _SESSIONS
+        return self._records(_live(baby_id) & (Q("started_at >= ?", since) | running))
 
     def between(self, baby_id: str, start: datetime, end: datetime) -> list[Record]:
         """Live records overlapping [start, end): point events started in it,
         sessions started before `end` that ended at or after `start` or are
         still running. Oldest first."""
-        return self._records(
-            f"baby_id = ? AND {_LIVE} AND started_at < ?"
-            f" AND (started_at >= ? OR ended_at >= ? OR (ended_at IS NULL AND {_SESSIONS}))",
-            [baby_id, to_us(end), to_us(start), to_us(start)],
-        )
+        running = eq(ended_at=None) & _SESSIONS
+        overlaps = Q("started_at >= ? OR ended_at >= ?", start, start) | running
+        return self._records(_live(baby_id) & Q("started_at < ?", end) & overlaps)
 
     def latest(
         self,
@@ -516,18 +511,17 @@ class BabyLogStore:
         pooped: bool | None = None,
     ) -> Record | None:
         """The newest live record of these kinds (by start)."""
-        kind_sql, params = _kinds(kinds)
-        where = f"baby_id = ? AND {_LIVE} AND {kind_sql}"
+        where = _live(baby_id) & one_of("kind", kinds)
         if ended is not None:
-            where += " AND ended_at IS NOT NULL" if ended else " AND ended_at IS NULL"
+            where &= Q("ended_at IS NOT NULL") if ended else eq(ended_at=None)
         if pooped is not None:
-            where += " AND pooped = 1" if pooped else " AND pooped = 0"
-        raw = self.db.first(where, [baby_id, *params], "started_at DESC")
+            where &= eq(pooped=pooped)
+        raw = self.db.first(where, "started_at DESC")
         return Record.from_dict(raw) if raw else None
 
     def first_entry(self, baby_id: str) -> Record | None:
         """The baby's oldest live record (where history starts)."""
-        raw = self.db.first(f"baby_id = ? AND {_LIVE}", [baby_id], "started_at")
+        raw = self.db.first(_live(baby_id), "started_at")
         return Record.from_dict(raw) if raw else None
 
     def comments(
@@ -553,22 +547,17 @@ class BabyLogStore:
         """Live records (of `kinds`, default all) started in [since, before),
         newest first (ties by id). `before_cursor` (time, id of the last entry
         of a page) continues after that entry."""
-        where, params = f"baby_id = ? AND {_LIVE}", [baby_id]
+        where = _live(baby_id)
         if kinds is not None:
-            kind_sql, kind_params = _kinds(kinds)
-            where += f" AND {kind_sql}"
-            params += kind_params
+            where &= one_of("kind", kinds)
         if before_cursor is not None:
             at, record_id = before_cursor
-            where += " AND (started_at < ? OR (started_at = ? AND id > ?))"
-            params += [to_us(at), to_us(at), record_id]
+            where &= Q("started_at < ? OR (started_at = ? AND id > ?)", at, at, record_id)
         if before is not None:
-            where += " AND started_at < ?"
-            params.append(to_us(before))
+            where &= Q("started_at < ?", before)
         if since is not None:
-            where += " AND started_at >= ?"
-            params.append(to_us(since))
-        return self._records(where, params, "started_at DESC, id", limit)
+            where &= Q("started_at >= ?", since)
+        return self._records(where, "started_at DESC, id", limit)
 
     def active_session(self, baby_id: str) -> Record | None:
         return self.latest(baby_id, SESSION_KINDS, ended=False)
@@ -576,7 +565,7 @@ class BabyLogStore:
     def count(self, baby_id: str | None = None) -> int:
         if baby_id is None:
             return self.db.count(_LIVE)
-        return self.db.count(f"baby_id = ? AND {_LIVE}", [baby_id])
+        return self.db.count(_live(baby_id))
 
     async def async_list(
         self,
@@ -592,18 +581,15 @@ class BabyLogStore:
         against its own store."""
 
         def run() -> dict[str, Any]:
-            clauses, params = [], []
+            where: list[Q] = []
             if not include_photos:
                 # Photo entries only for clients that know them (the app before photos would choke).
-                clauses.append("kind != ?")
-                params.append(KIND_PHOTO)
+                where.append(Q("kind != ?", KIND_PHOTO))
             if baby_id is not None:
-                clauses.append("baby_id = ?")
-                params.append(baby_id)
+                where.append(eq(baby_id=baby_id))
             if since is not None:
-                clauses.append("modified_at > ?")
-                params.append(to_us(as_utc(since)))
-            records = self._records(" AND ".join(clauses) or "1", params)
+                where.append(Q("modified_at > ?", as_utc(since)))
+            records = self._records(all_of(*where))
             history = self.db.history(r.id for r in records) if include_history else {}
 
             def render(r: Record) -> dict[str, Any]:
