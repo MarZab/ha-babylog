@@ -2,7 +2,7 @@
 
 All notable changes to Junior Baby Log are listed here. Versions follow [Semantic Versioning](https://semver.org/); pre-releases use Home Assistant's style (`1.0.0b1`, `1.0.0rc1`). `mise run release` releases a version; its section here becomes the GitHub release text.
 
-## Unreleased
+## 0.5.0
 
 - **Sync only over your own network or a VPN**: the pairing link is always your instance's own
   URL; Junior Baby Log no longer makes a Nabu Casa cloud link.
