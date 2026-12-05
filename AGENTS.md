@@ -36,8 +36,12 @@ keep `custom_components/babylog/quality_scale.yaml` current.
    database stays in `/config/babylog/` so Home Assistant backups include it. The app's backup
    format (import and export) stays compatible with the Junior app.
 3. **The pairing link only syncs the baby log**: it never gives the phone a Home Assistant token.
-4. The panel is plain ES modules in `frontend/public/`, not on the kit's Lit `KitPanel`; it is
-   served and registered through `_kit/panel.py` (`__init__.py`).
+4. The panel is Lit + TypeScript in `frontend/src/`: `junior-panel.ts` is the shell (on the kit's
+   `KitPanel`, drawing its own bar and tab strip), the tabs and their parts are Lit elements in
+   `frontend/src/babylog/` (`common.ts` helpers and base style, `types.ts` the server's data,
+   `journal.ts` the `<junior-journal>` log, `<name>-tab.ts` each tab, loaded when first shown).
+   Pure helpers and the views are tested with Vitest in `frontend/test/babylog/`. It is served
+   and registered through `_kit/panel.py` (`__init__.py`).
 
 ## Checks
 

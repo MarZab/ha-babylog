@@ -9,6 +9,7 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
     "useDefineForClassFields": false,
     "types": ["node"]
   },

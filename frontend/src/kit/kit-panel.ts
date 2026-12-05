@@ -23,6 +23,7 @@ import {
 } from "lit";
 
 import { language, type Loc, loc, timeZone } from "./dates.js";
+import { fillTheme } from "./ha-theme.js";
 import type { HomeAssistant, PanelInfo, WsMessage } from "./types.js";
 
 /** An error's text: Home Assistant rejects callWS with { code, message }. */
@@ -129,7 +130,17 @@ export abstract class KitPanel extends LitElement {
         .then(() => this.firstHass())
         .catch((err: unknown) => this.showError(err));
     }
+    // The theme variables the page does not have (an older or newer Home Assistant): the kit's,
+    // light or dark as Home Assistant is.
+    const dark = Boolean(this.hass?.themes?.darkMode);
+    if (this._themeVars === undefined || dark !== this._themeDark) {
+      this._themeDark = dark;
+      this._themeVars = fillTheme(this, dark, this._themeVars);
+    }
   }
+
+  private _themeVars?: Set<string>;
+  private _themeDark = false;
 
   render() {
     return html`

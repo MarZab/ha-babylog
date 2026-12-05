@@ -310,8 +310,9 @@ python3 tools/scripts/seed.py        # a few weeks of demo data for a "Demo" bab
 mise run dev:down                    # stop it; delete .dev/ to start over
 ```
 
-The panel's files are in `frontend/public/`; `mise run frontend:build` (and `install`, `test`)
-copies them into `custom_components/babylog/frontend/`, which is not in git. The integration
+The panel is Lit + TypeScript in `frontend/src/` (`junior-panel.ts` and `babylog/`), tested with
+Vitest in `frontend/test/` (`mise run frontend:test`); `mise run frontend:build` (and `install`,
+`test`) builds it into `custom_components/babylog/frontend/`, which is not in git. The integration
 folder is mounted read-only; `mise run dev:install` (or `dev:restart`) picks up changes. A backup
 restore can't run on those mounts, so `mise run e2e -- --backup` runs Home Assistant with
 `/config` as a plain volume (`tools/compose.restore.yaml`); a later `dev:up` goes back. CI runs

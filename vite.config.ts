@@ -1,11 +1,15 @@
 // From ha-integration-kit (do not edit, `mise run kit:update` replaces it).
 // Builds every frontend/src/*.ts into custom_components/<DOMAIN>/frontend/<name>.js (Lit bundled,
 // shared code in chunks/), the folder _kit/panel.py serves under a content hash; frontend/public/
-// is copied as is (plain JS pages until they are ported). Tests: Vitest in happy-dom.
+// is copied as is (plain JS pages until they are ported). Web Awesome elements get the
+// integration's own names in the build (tools/kit/scripts/webawesome.ts). Tests: Vitest in
+// happy-dom.
 import { readdirSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { defineConfig } from "vitest/config";
+
+import { webAwesome } from "./tools/kit/scripts/webawesome.ts";
 
 const root = import.meta.dirname;
 const src = resolve(root, "frontend/src");
@@ -21,11 +25,9 @@ export default defineConfig(({ command }) => {
   return {
     root: resolve(root, "frontend"),
     publicDir: resolve(root, "frontend/public"),
+    plugins: [webAwesome(root, command === "build" ? domain : undefined)],
     logLevel: "warn",
     define: {
-      // The kit's elements are registered under the integration's domain (src/kit/tags.ts);
-      // in tests under plain kit-*.
-      __KIT_DOMAIN__: JSON.stringify(command === "build" ? domain : ""),
       // Lib mode leaves process.env.NODE_ENV in; npm packages that read it would fail in the
       // browser.
       ...(command === "build" ? { "process.env.NODE_ENV": JSON.stringify("production") } : {}),
@@ -42,6 +44,9 @@ export default defineConfig(({ command }) => {
       root: resolve(root, "frontend"),
       environment: "happy-dom",
       include: ["test/**/*.test.ts"],
+      setupFiles: ["test/kit/setup.ts"],
+      // Web Awesome goes through Vite in tests too, so its icon element is the kit's
+      server: { deps: { inline: [/@home-assistant\/webawesome/] } },
     },
   };
 });

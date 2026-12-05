@@ -4,6 +4,8 @@
   "type": "module",
   "description": "The Junior Baby Log panel (from ha-integration-kit: mise run frontend:build, frontend:test)",
   "dependencies": {
+    "@home-assistant/webawesome": "3.14.0-ha.2",
+    "@mdi/js": "7.4.47",
     "lit": "^3.3.3"
   },
   "devDependencies": {

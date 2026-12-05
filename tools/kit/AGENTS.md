@@ -165,19 +165,19 @@ More: https://marzab.github.io/ha-integration-kit/backend/utilities/
   `async_remove_panel`; `unversioned=True` also serves its files at a fixed URL.
 - Build panels on `KitPanel` from `frontend/src/kit/` (toolbar, `firstHass()`, `callWS()`,
   errors).
-- Use Home Assistant's `ha-*` elements and theme variables; `mise run dev:panel` fails when an
-  element the panel uses is not loaded. Built files are not committed.
+- Use Home Assistant's theme variables; `mise run dev:panel` fails when an element the panel
+  uses is not loaded. Built files are not committed.
+- Elements: Home Assistant's own (`<ha-button>`, `<ha-switch>`, `<ha-checkbox>`,
+  `<ha-dropdown>`, ...: import `./kit/ha/<name>.js`) where the kit has one, Web Awesome's
+  (`<wa-select>`: import `@home-assistant/webawesome/dist/components/<name>/<name>.js`) for the
+  rest; not native `<button>`/`<input>`. Write their names; the build renames them to the
+  integration's own. Write element names literally, never built from strings. Icons:
+  `import { mdiX } from "@mdi/js"` and `<wa-icon .path=${mdiX}>`, never icon names as strings.
 
 More: https://marzab.github.io/ha-integration-kit/frontend/panel/
 
 ## Frontend utilities (panel feature)
 
-- Buttons, fields, choices, dialogs and alerts are the typed functions in `ui.ts` (`Button`,
-  `IconButton`, `Select`, `Input`, `Textarea`, `Switch`, `Checkbox`, `Dialog`, `Alert`, `Icon`):
-  Home Assistant's own elements in a panel, native in tests. Not native `<button>`/`<input>`,
-  and never a kit element by tag name: each kit element has its function (`GrantEditor` too),
-  and the tags carry the integration's domain (`<domain>-kit-button`): select them by class
-  (`.kit-input.tag`, each has `kit-<name>` besides the `class` given).
 - Dates go through `dates.ts` (`loc(hass)` follows the user's profile: time zone, 12/24 hours,
   `firstDay` for `weekStart`, `formatDateNumeric`), texts through `translator()` from
   `i18n.ts`, shared looks
