@@ -6,8 +6,7 @@ unless `include_photos`), `{"action": "photo_upload", "content_type", "data"
 (base64), "id"?, "baby_id"?, "at"?, "caption"?}` (returns the entry) or
 `{"action": "photo", "id", "size"?: "thumb"}` (returns the image), instead of using a long-lived
 access token, so a leaked pairing link exposes the baby log, not the house.
-With Nabu Casa the link is a cloudhook, reachable from anywhere without
-opening HA to the internet.
+The app reaches Home Assistant over a VPN, so the link is Home Assistant's own URL.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from typing import Any
 from urllib.parse import quote
 
 from aiohttp import web
-from homeassistant.components import cloud, webhook
+from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -34,7 +33,6 @@ from .views import download, upload
 _LOGGER = logging.getLogger(__name__)
 
 CONF_WEBHOOK_ID = "webhook_id"
-CONF_CLOUDHOOK_URL = "cloudhook_url"
 APP_SCHEME = "junior"
 
 
@@ -56,21 +54,9 @@ async def async_setup_pairing(hass: HomeAssistant, entry: ConfigEntry) -> None:
     entry.async_on_unload(lambda: webhook.async_unregister(hass, webhook_id))
 
 
-def _cloud_available(hass: HomeAssistant) -> bool:
-    return "cloud" in hass.config.components and cloud.async_active_subscription(hass)
-
-
 async def async_pairing_url(hass: HomeAssistant, entry: ConfigEntry) -> str:
-    """The URL the phone should use: a cloudhook with Nabu Casa, otherwise
-    HA's external (or internal) URL. Raises HomeAssistantError if HA doesn't
-    know any URL for itself."""
-    if _cloud_available(hass):
-        if CONF_CLOUDHOOK_URL not in entry.data:
-            url = await cloud.async_create_cloudhook(hass, entry.data[CONF_WEBHOOK_ID])
-            hass.config_entries.async_update_entry(
-                entry, data={**entry.data, CONF_CLOUDHOOK_URL: url}
-            )
-        return entry.data[CONF_CLOUDHOOK_URL]
+    """The URL the phone should use: Home Assistant's external (or internal) URL, which the phone
+    reaches over the VPN. Raises HomeAssistantError if HA doesn't know any URL for itself."""
     try:
         return webhook.async_generate_url(hass, entry.data[CONF_WEBHOOK_ID])
     except NoURLAvailableError as err:
@@ -84,12 +70,7 @@ def app_link(url: str) -> str:
 
 async def async_reset_pairing(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """New secret: every paired phone stops syncing until paired again."""
-    if CONF_CLOUDHOOK_URL in entry.data and "cloud" in hass.config.components:
-        try:
-            await cloud.async_delete_cloudhook(hass, entry.data[CONF_WEBHOOK_ID])
-        except (HomeAssistantError, ValueError) as err:
-            _LOGGER.warning("Couldn't delete the old cloudhook: %s", err)
-    data = {k: v for k, v in entry.data.items() if k not in (CONF_WEBHOOK_ID, CONF_CLOUDHOOK_URL)}
+    data = {k: v for k, v in entry.data.items() if k != CONF_WEBHOOK_ID}
     data[CONF_WEBHOOK_ID] = webhook.async_generate_id()
     hass.config_entries.async_update_entry(entry, data=data)
     hass.config_entries.async_schedule_reload(entry.entry_id)

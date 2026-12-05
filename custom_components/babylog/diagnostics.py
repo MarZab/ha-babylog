@@ -10,10 +10,10 @@ from homeassistant.core import HomeAssistant
 
 from . import BabyLogConfigEntry
 from ._kit.sqlite import database_info
-from .pairing import CONF_CLOUDHOOK_URL, CONF_WEBHOOK_ID
+from .pairing import CONF_WEBHOOK_ID
 
 # The pairing webhook: whoever has it can write to the log.
-TO_REDACT = {CONF_WEBHOOK_ID, CONF_CLOUDHOOK_URL}
+TO_REDACT = {CONF_WEBHOOK_ID}
 
 
 async def async_get_config_entry_diagnostics(

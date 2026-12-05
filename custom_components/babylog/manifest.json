@@ -1,9 +1,6 @@
 {
   "domain": "babylog",
   "name": "Junior Baby Log",
-  "after_dependencies": [
-    "cloud"
-  ],
   "categories": [
     "health_wellbeing"
   ],

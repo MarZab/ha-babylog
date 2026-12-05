@@ -8,8 +8,8 @@ log into Home Assistant: live sensors for automations, a sidebar panel with
 statistics and a 16-hour prediction, and a dashboard card.
 
 - **Sync from the app** over a pairing link (QR code) that only allows baby-log
-  sync — no Home Assistant access token on the phone. Works remotely through
-  Home Assistant Cloud (Nabu Casa) without exposing your instance.
+  sync — no Home Assistant access token on the phone. Away from home the phone
+  syncs over a VPN to your instance; there is no cloud link.
 - **Sensors** per baby: feeding now (bottle / left / right) and time since the
   last feed, asleep / awake since, last diaper, today's milk and sleep compared
   with a usual day.
@@ -45,9 +45,8 @@ Requires Home Assistant 2026.12 or newer.
 2. **Configure → Pair a phone** shows a QR code. Scan it with the iPhone camera
    (it opens Junior and pairs), or copy the link into Junior → Settings → Home
    Assistant.
-   - With Home Assistant Cloud the link uses a cloud webhook and works anywhere.
-     Otherwise it uses your instance's external (or internal) URL, so set one
-     under Settings → System → Network.
+   - The link uses your instance's external (or internal) URL, so set one under
+     Settings → System → Network; away from home the phone reaches it over a VPN.
    - Treat the link like a password: it can read and write the baby log (and
      nothing else). **Configure → Reset pairing** revokes it for all phones.
 3. Set the baby's name in the app before the first sync: entity ids are built
