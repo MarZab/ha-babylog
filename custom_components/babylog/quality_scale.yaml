@@ -38,7 +38,7 @@ rules:
 
   # Gold
   devices: todo
-  diagnostics: done  # entry (secrets redacted) and database size and schema; no records
+  diagnostics: done  # kit helpers; entry, devices, entities (secrets, names, states redacted), database info; no records
   discovery: todo
   discovery-update-info: todo
   docs-data-update: todo
