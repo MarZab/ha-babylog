@@ -10,7 +10,13 @@
 //
 // Home Assistant sets hass, narrow, panel and route before the element is attached, and hass
 // again on every state change. KitPanel draws the toolbar (with the menu button that opens the
-// sidebar on narrow screens), calls firstHass() once when hass is first set, and shows errors.
+// sidebar on narrow screens), calls firstHass() once when hass is first set, shows errors, and
+// sets the theme variables the page lacks (ThemeController).
+//
+// The toolbar, left to right: renderToolbarStart() (the menu button; override it for a back
+// button, or add after super.renderToolbarStart()), heading() (text or a template), then
+// renderActions() (icon buttons, a menu). renderTabs() is a row under it (a tab group).
+// Override render() only for a layout of its own; renderToolbar() is the whole toolbar.
 
 import {
   css,
@@ -23,19 +29,14 @@ import {
 } from "lit";
 
 import { language, type Loc, loc, timeZone } from "./dates.js";
-import { fillTheme } from "./ha-theme.js";
+import { errorText } from "./errors.js";
+import { ThemeController } from "./theme-controller.js";
 import type { HomeAssistant, PanelInfo, WsMessage } from "./types.js";
 
-/** An error's text: Home Assistant rejects callWS with { code, message }. */
-export function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  if (err && typeof err === "object") {
-    const { message, code } = err as { message?: unknown; code?: unknown };
-    if (message) return String(message);
-    if (code) return String(code);
-  }
-  return String(err);
-}
+/** Nothing to draw: a hook left as it is. */
+const empty = (part: unknown): boolean => part === nothing || part == null || part === "";
+
+export { errorText } from "./errors.js";
 
 export abstract class KitPanel extends LitElement {
   // Typed as PropertyDeclarations so subclasses can declare their own (Lit merges them).
@@ -84,9 +85,21 @@ export abstract class KitPanel extends LitElement {
     .toolbar .title {
       margin-left: 12px;
       flex: 1;
+      min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+    .toolbar .actions {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 4px;
+    }
+    .tabs {
+      background: var(--app-header-background-color, var(--primary-background-color));
+      color: var(--app-header-text-color, var(--primary-text-color));
+      border-bottom: var(--app-header-border-bottom, none);
     }
     main {
       padding: 16px 24px;
@@ -111,9 +124,37 @@ export abstract class KitPanel extends LitElement {
     return loc(this.hass);
   }
 
-  /** The toolbar's title: the panel's sidebar title by default. */
-  protected heading(): string {
+  /** The toolbar's title: the panel's sidebar title by default; text or a template. */
+  protected heading(): unknown {
     return this.panel?.title ?? "";
+  }
+
+  /** The toolbar's start: Home Assistant's menu button (opens the sidebar on narrow screens).
+   * Override for a back button, or add to it: html`${super.renderToolbarStart()}<a ...>`. */
+  protected renderToolbarStart(): unknown {
+    return html`<ha-menu-button .hass=${this.hass} .narrow=${this.narrow}></ha-menu-button>`;
+  }
+
+  /** At the toolbar's end: the panel's actions (icon buttons, a menu). */
+  protected renderActions(): unknown {
+    return nothing;
+  }
+
+  /** A row under the toolbar (a tab group); nothing by default. */
+  protected renderTabs(): unknown {
+    return nothing;
+  }
+
+  /** The whole toolbar, from the hooks above. */
+  protected renderToolbar(): unknown {
+    const actions = this.renderActions();
+    return html`
+      <div class="toolbar">
+        ${this.renderToolbarStart()}
+        <div class="title">${this.heading()}</div>
+        ${empty(actions) ? nothing : html`<div class="actions">${actions}</div>`}
+      </div>
+    `;
   }
 
   /** What the panel shows below the toolbar. */
@@ -130,24 +171,17 @@ export abstract class KitPanel extends LitElement {
         .then(() => this.firstHass())
         .catch((err: unknown) => this.showError(err));
     }
-    // The theme variables the page does not have (an older or newer Home Assistant): the kit's,
-    // light or dark as Home Assistant is.
-    const dark = Boolean(this.hass?.themes?.darkMode);
-    if (this._themeVars === undefined || dark !== this._themeDark) {
-      this._themeDark = dark;
-      this._themeVars = fillTheme(this, dark, this._themeVars);
-    }
   }
 
-  private _themeVars?: Set<string>;
-  private _themeDark = false;
+  /** The theme variables the page does not have (an older or newer Home Assistant): the kit's,
+   * light or dark as Home Assistant is. */
+  private readonly _kitTheme = new ThemeController(this, () => this.hass?.themes);
 
   render() {
+    const tabs = this.renderTabs();
     return html`
-      <div class="toolbar">
-        <ha-menu-button></ha-menu-button>
-        <div class="title">${this.heading()}</div>
-      </div>
+      ${this.renderToolbar()}
+      ${empty(tabs) ? nothing : html`<div class="tabs">${tabs}</div>`}
       <main>
         ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
         ${this.renderContent()}

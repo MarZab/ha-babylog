@@ -1,17 +1,34 @@
 // Tests of Web Awesome in panels (from ha-integration-kit; do not edit, `mise run kit:update`
 // replaces frontend/test/kit/): the build's renames, the kit's icon element in Web Awesome, and
 // the kit's Home Assistant elements next to Web Awesome's own.
-import { mdiBabyBottle, mdiCheck } from "@mdi/js";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { mdiBabyBottle } from "@mdi/js";
 import "@home-assistant/webawesome/dist/components/button/button.js";
 import "@home-assistant/webawesome/dist/components/checkbox/checkbox.js";
 import { describe, expect, it } from "vitest";
 
-import { renamer } from "../../../tools/kit/scripts/webawesome.ts";
+import {
+  inside,
+  leftoverNames,
+  renamer,
+  webAwesomeNames,
+} from "../../../tools/kit/scripts/webawesome.ts";
 import { HaButton } from "../../src/kit/ha/button.js";
 import "../../src/kit/ha/switch.js";
-import { KitWaIcon } from "../../src/kit/wa-icon.js";
+import { KitWaIcon, loadSystemIcons, systemIcon } from "../../src/kit/wa-icon.js";
 
-const elements = ["button", "dropdown", "dropdown-item", "icon", "select", "spinner"];
+const elements = [
+  "button",
+  "dialog",
+  "dropdown",
+  "dropdown-item",
+  "icon",
+  "option",
+  "select",
+  "spinner",
+];
 
 describe("the build's renames", () => {
   const { library, source } = renamer(elements, "agenda-", ["button", "dropdown-item"]);
@@ -62,6 +79,94 @@ describe("the build's renames", () => {
       ].join("\n"),
     );
   });
+
+  it("renames lookups whose selector has quotes or ${...} parts", () => {
+    expect(source(`el.querySelector('wa-option[value="a"]')`)).toBe(
+      `el.querySelector('agenda-wa-option[value="a"]')`,
+    );
+    expect(source('el.querySelector(`wa-option[value="${v}"] + wa-button`)')).toBe(
+      'el.querySelector(`agenda-wa-option[value="${v}"] + agenda-wa-button`)',
+    );
+    expect(source(`el.closest("wa-dialog:not([open='x'])")`)).toBe(
+      `el.closest("agenda-wa-dialog:not([open='x'])")`,
+    );
+  });
+
+  it("renames css blocks with css blocks inside", () => {
+    expect(source("css`a {} ${narrow ? css`wa-button {}` : css``} wa-dialog {}`")).toBe(
+      "css`a {} ${narrow ? css`agenda-wa-button {}` : css``} agenda-wa-dialog {}`",
+    );
+    expect(source("css`wa-button { ${unsafeCSS(\"wa-dialog\")} } ha-button {}`")).toBe(
+      "css`agenda-wa-button { ${unsafeCSS(\"wa-dialog\")} } agenda-ha-button {}`",
+    );
+  });
+
+  it("reads past regular expressions with quotes in them", () => {
+    expect(source("const q = /[\"'`]/g;\nel.querySelector(\"wa-button\");")).toBe(
+      "const q = /[\"'`]/g;\nel.querySelector(\"agenda-wa-button\");",
+    );
+  });
+
+  it("leaves a name right after ${__KIT_WA_PREFIX__} alone", () => {
+    expect(source("customElements.get(`${__KIT_WA_PREFIX__}ha-button`)")).toBe(
+      "customElements.get(`${__KIT_WA_PREFIX__}ha-button`)",
+    );
+    expect(source("css`${x}wa-button {}`")).toBe("css`${x}wa-button {}`");
+  });
+
+  it("gives the kit's own elements one prefix: their lookups match their names", () => {
+    // the build's renames, then its define of __KIT_WA_PREFIX__
+    const root = resolve(import.meta.dirname, "../../..");
+    const dir = resolve(root, "frontend/src/kit/ha");
+    const ha = readdirSync(dir).filter((f) => f.endsWith(".ts")).map((f) => f.slice(0, -3));
+    const build = renamer(webAwesomeNames(root).elements, "agenda-", ha);
+    let count = 0;
+    for (const name of ha) {
+      const built = build
+        .source(readFileSync(resolve(dir, `${name}.ts`), "utf8"))
+        .replaceAll("${__KIT_WA_PREFIX__}", "agenda-");
+      expect(built, name).not.toContain("agenda-agenda-");
+      const get = [...built.matchAll(/customElements\.get\(`([^`]*)`\)/g)].map((m) => m[1]);
+      const define = [...built.matchAll(/customElements\.define\(`([^`]*)`/g)].map((m) => m[1]);
+      expect(get, name).toEqual([`agenda-ha-${name}`]);
+      expect(define, name).toEqual(get);
+      count++;
+    }
+    expect(count).toBeGreaterThan(15);
+  });
+});
+
+describe("the build's last check", () => {
+  const left = (code: string) =>
+    leftoverNames(code, elements, ["button"], ["wa-select", "wa-show"]).sort();
+
+  it("finds element names left plain", () => {
+    expect(left('customElements.define("wa-button",X)')).toEqual(["wa-button"]);
+    expect(left('document.createElement("wa-select")')).toEqual(["wa-select"]);
+    expect(left('e.querySelector("agenda-wa-dropdown > wa-select")')).toEqual(["wa-select"]);
+    expect(left("html`<wa-dialog open></wa-dialog>`")).toEqual(["wa-dialog", "wa-dialog"]);
+    expect(left('"<ha-button>"')).toEqual(["ha-button"]);
+  });
+
+  it("leaves event names, renamed names and other ha-* names", () => {
+    const code = [
+      'class S extends Event{constructor(e){super("wa-select",{bubbles:!0})}}',
+      'el.addEventListener("wa-select",f);const label="wa-select";',
+      "html`<agenda-wa-select @wa-select=${f}></agenda-wa-select><ha-card></ha-card>`",
+      'e.querySelector("agenda-wa-dropdown > agenda-wa-select, .wa-button")',
+      'x.dispatchEvent(new CustomEvent("wa-show"))',
+    ].join("\n");
+    expect(left(code)).toEqual([]);
+  });
+});
+
+describe("the build's paths", () => {
+  it("compares Vite's ids with folders on any system", () => {
+    expect(inside("C:\\p\\frontend", "C:/p/frontend/src/panel.ts")).toBe(true);
+    expect(inside("/p/frontend", "/p/frontend/src/panel.ts")).toBe(true);
+    expect(inside("/p/frontend", "/p/frontend-old/panel.ts")).toBe(false);
+    expect(inside("/p/frontend", "/p/node_modules/x/index.js")).toBe(false);
+  });
 });
 
 describe("the kit's icon in Web Awesome", () => {
@@ -81,7 +186,7 @@ describe("the kit's icon in Web Awesome", () => {
     icon.remove();
   });
 
-  it("draws Web Awesome's own icons as MDI", async () => {
+  it("draws Web Awesome's own icons, loaded when first drawn", async () => {
     const box = document.createElement("wa-checkbox") as HTMLElement & {
       checked: boolean;
       updateComplete: Promise<boolean>;
@@ -90,8 +195,13 @@ describe("the kit's icon in Web Awesome", () => {
     document.body.append(box);
     await box.updateComplete;
     const icon = box.shadowRoot!.querySelector("wa-icon") as unknown as KitWaIcon;
+    const icons = await loadSystemIcons();
     await icon.updateComplete;
-    expect(icon.shadowRoot!.querySelector("path")!.getAttribute("d")).toBe(mdiCheck);
+    const drawn = icon.shadowRoot!.querySelector("svg")!;
+    expect(drawn.outerHTML).toContain(icons.solid.check.match(/ d="([^"]+)"/)![1]);
+    expect(drawn.getAttribute("aria-hidden")).toBe("true");
+    expect(systemIcon(icons, "eye", "regular")).toBe(icons.regular.eye);
+    expect(systemIcon(icons, "no-such-icon")).toBe(icons.regular["circle-question"]);
     box.remove();
   });
 });

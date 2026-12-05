@@ -24,8 +24,9 @@ import { mdiClose, mdiDotsHorizontal } from "@mdi/js";
 import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult } from "lit";
 
 import { clock, dateOf, diffDays, minutesOf } from "../kit/dates.js";
+import { valueOf } from "../kit/fields.js";
 import "../kit/ha/button.js";
-import { baseStyles, C, day, dayOfMonth, errMsg, HA, hm, iconButton, spinner, timeOf } from "./common.js";
+import { baseStyles, C, day, dayOfMonth, errMsg, HA, hm, spinner, timeOf } from "./common.js";
 import type { Ctx, Entry, EntryKind } from "./types.js";
 
 export const KINDS: Record<EntryKind, { label: string; color: string; session?: boolean }> = {
@@ -111,9 +112,6 @@ export function payload(f: EntryForm): Record<string, unknown> {
   if (f.kind === "diaper") Object.assign(data, { wet: f.wet, pooped: f.pooped });
   return data;
 }
-
-/** The value of a Web Awesome field an event came from ("" while empty). */
-const valueOf = (ev: Event): string => String((ev.target as HTMLElement & { value: unknown }).value ?? "");
 
 export class JuniorJournal extends LitElement {
   static properties = {
@@ -539,7 +537,8 @@ export class JuniorJournal extends LitElement {
     return html`<li class="entry kind-${e.kind}${open ? " open" : ""}" style="--c:${color}">
       <div class="meta">${title ? html`<span class="etitle">${title}</span>` : nothing}${when}
         <span class="tools">${tools}</span>
-        ${iconButton({ class: "more", path: mdiDotsHorizontal, label: "Edit or delete", onClick: () => this._set({ _menu: this._menu === e.id ? null : e.id }) })}
+        <ha-icon-button class="iconbtn more" .path=${mdiDotsHorizontal} label="Edit or delete"
+          @click=${() => this._set({ _menu: this._menu === e.id ? null : e.id })}></ha-icon-button>
       </div>
       ${photo}
       ${e.text ? html`<div class="text${title ? " aside" : ""}">${e.text}</div>` : nothing}
@@ -618,7 +617,7 @@ export class JuniorJournal extends LitElement {
       ${this._lightbox
         ? html`<div class="lightbox" @click=${() => this._set({ _lightbox: null })}>
             ${this._lightbox.src ? html`<img alt="Photo" src=${this._lightbox.src} />` : nothing}
-            ${iconButton({ class: "close", path: mdiClose, label: "Close", onClick: () => this._set({ _lightbox: null }) })}
+            <ha-icon-button class="iconbtn close" .path=${mdiClose} label="Close" @click=${() => this._set({ _lightbox: null })}></ha-icon-button>
           </div>`
         : nothing}`;
   }

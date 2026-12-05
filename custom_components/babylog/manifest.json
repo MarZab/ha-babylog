@@ -16,7 +16,8 @@
     "frontend",
     "http",
     "panel_custom",
-    "webhook"
+    "webhook",
+    "websocket_api"
   ],
   "documentation": "https://github.com/MarZab/ha-babylog",
   "integration_type": "service",

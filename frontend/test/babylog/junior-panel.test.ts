@@ -59,7 +59,12 @@ describe("junior-panel", () => {
       ["Journal", "/junior/leon/journal", false],
       ["Statistics", "/junior/leon/statistics", false],
     ]);
-    const tab = $<HTMLElement & { ctx: { date: string; babyId: string } }>(el, "junior-day-tab")!;
+    // The tab's module loads on first show (a dynamic import): wait for it, not for a number of ticks.
+    const tab = await vi.waitFor(() => {
+      const found = $<HTMLElement & { ctx: { date: string; babyId: string } }>(el, "junior-day-tab");
+      if (!found) throw new Error("the Day tab is not shown yet");
+      return found;
+    });
     expect(tab.ctx).toMatchObject({ date: "2026-11-25", babyId: "b1" });
     expect(hass.calls.filter((c) => c.type === "babylog/day")).toEqual([{ type: "babylog/day", baby_id: "b1", date: "2026-11-25" }]);
   });

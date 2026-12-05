@@ -30,9 +30,24 @@ RUNS = [
 ]
 
 
-# <ha-name ...> in a template, or a whole quoted "ha-name" (createElement, customElements.get)
+# <ha-name ...> in a template, or a quoted "ha-name" given to createElement or
+# customElements.get/whenDefined; not every "ha-..." string (Home Assistant's own code, which the
+# kit's elements copy, names its main window "ha-main-window")
 NAME = r"ha-[a-z0-9]+(?:-[a-z0-9]+)*"
-HA_ELEMENT = re.compile(rf"""<({NAME})[\s>/]|(["'`])({NAME})\2""")
+HA_ELEMENT = re.compile(
+    rf"""<({NAME})[\s>/]"""
+    rf"""|(?:createElement|customElements\.(?:get|whenDefined))\(\s*(["'`])({NAME})\2"""
+)
+
+
+# Home Assistant's own pages ask for integrations the dev Home Assistant leaves out
+# (recorder/info: no recorder) and leave the refusal unhandled: not the panel's error (KitPanel
+# shows its own WebSocket errors on the page).
+QUIET = """
+window.addEventListener("unhandledrejection", (e) => {
+  if (e.reason && e.reason.code === "unknown_command") e.preventDefault();
+});
+"""
 
 
 def ha_elements(folder: Path | None) -> list[str]:
@@ -65,6 +80,7 @@ def main(
         browser = pw.chromium.launch()
         for name, viewport, scheme in RUNS:
             page = browser.new_page(viewport=viewport, color_scheme=scheme)
+            page.add_init_script(QUIET)
             errors: list[str] = []
             page.on("pageerror", lambda e, errors=errors: errors.append(str(e)))
             page.on(

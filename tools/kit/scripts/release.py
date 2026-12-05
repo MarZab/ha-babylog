@@ -1,6 +1,7 @@
 """Release the integration: bump manifest.json's version, commit, tag and push after confirmation.
 
 Usage: release.py [VERSION | patch | minor | major | beta | rc | final] [--dry-run] [--yes]
+                  [--branch]
 
 Without an argument it shows the current version. Pre-releases use Home Assistant's style:
 1.2.0b1, 1.2.0rc1. A stable version starts a beta or release candidate of the next minor version.
@@ -8,6 +9,11 @@ The current version itself can be released while it has no tag: the first releas
 set by hand. Only this script should change the version: a bump pushed without its tag is never
 released, so the version is shown with whether it has its tag. Files named in pyproject.toml's
 [tool.kit.release] stamp (see release_assets.py) get the version in the same commit.
+
+A release is made on the default branch (origin's HEAD, else main), with everything origin has
+of it: the release workflow publishes a stable tag on it as the latest release, which HACS
+installs. --branch releases from the branch checked out instead (a fix for an older version);
+the workflow does not make such a tag the latest. Never from a detached HEAD.
 """
 
 from __future__ import annotations
@@ -145,6 +151,41 @@ def check_tree(tag: str, extras: Extras | None = None) -> list[str]:
     return problems
 
 
+def default_branch() -> str:
+    """origin's default branch (refs/remotes/origin/HEAD, set by git clone), else main."""
+    try:
+        ref = git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    except subprocess.CalledProcessError:
+        return "main"
+    return ref.removeprefix("origin/") or "main"
+
+
+def check_branch(branch: str, *, any_branch: bool = False) -> list[str]:
+    """Why the checked-out branch cannot be released: not the default one (unless any_branch),
+    a detached HEAD, or origin has commits of it that are not here."""
+    if branch == "HEAD":
+        return ["HEAD is detached: check out the branch to release"]
+    problems = []
+    default = default_branch()
+    if branch != default and not any_branch:
+        problems.append(
+            f"on {branch}, not {default}: release from {default} "
+            f"(or pass --branch to release {branch}; it is not made the latest release)"
+        )
+    try:
+        found = git("ls-remote", "origin", f"refs/heads/{branch}")
+    except subprocess.CalledProcessError:
+        return problems  # check_tree says origin cannot be reached
+    if found:  # origin has the branch (otherwise the push creates it)
+        remote = found.split()[0]
+        here = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", remote, "HEAD"], capture_output=True, check=False
+        )
+        if here.returncode != 0:
+            problems.append(f"origin's {branch} has commits this {branch} does not: git pull first")
+    return problems
+
+
 def publish(version: str, tag: str, branch: str, extras: Extras | None = None) -> None:
     """Commit the version (if it changed), tag it and push both at once; undo all on failure."""
     head = git("rev-parse", "HEAD")
@@ -173,6 +214,11 @@ def main() -> int:
     parser.add_argument("target", nargs="?")
     parser.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
     parser.add_argument("--yes", action="store_true", help="do not ask before releasing")
+    parser.add_argument(
+        "--branch",
+        action="store_true",
+        help="release from the branch checked out, not the default branch",
+    )
     args = parser.parse_args()
     current = json.loads(MANIFEST.read_text())["version"]
     released = bool(git("tag", "--list", f"v{current}"))
@@ -207,7 +253,7 @@ def main() -> int:
         print(note)
     if not has_section(Path("CHANGELOG.md").read_text(), version):
         print(f"warning: CHANGELOG.md has no '## {version}' section")
-    if problems := check_tree(tag, extras):
+    if problems := check_tree(tag, extras) + check_branch(branch, any_branch=args.branch):
         print("\n".join(f"cannot release: {p}" for p in problems), file=sys.stderr)
         return 1
     if args.dry_run:

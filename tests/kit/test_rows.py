@@ -127,6 +127,23 @@ def test_upsert_keeps_what_it_is_told_to(tmp_path: Path) -> None:
     conn.close()
 
 
+def test_update_sets_some_columns_of_the_rows_it_matches(tmp_path: Path) -> None:
+    r = _rows()
+    items, conn = _items(r), _open(r, tmp_path / "items.db")
+    for id_ in ("a", "b"):
+        conn.execute(items.insert(), items.row({"id": id_, "name": id_, "size": 1}))
+    assert items.update(conn, {"due_at": AT, "tags": ("x",)}, r.eq(id="a")) == 1
+    row = items.select(conn, r.eq(id="a"))[0]
+    assert (row["name"], row["due_at"], row["tags"], row["size"]) == ("a", AT, ["x"], 1)
+    assert items.select(conn, r.eq(id="b"))[0]["due_at"] is None
+    assert items.update(conn, {"done": True}, r.ALL) == 2
+    with pytest.raises(ValueError, match="nope"):
+        items.update(conn, {"nope": 1}, r.ALL)
+    with pytest.raises(ValueError, match="no columns"):
+        items.update(conn, {}, r.ALL)
+    conn.close()
+
+
 def test_upgrades_come_from_the_versions_the_columns_were_added_in(tmp_path: Path) -> None:
     r = _rows()
     items = _items(r)

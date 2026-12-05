@@ -344,6 +344,28 @@ def test_hacs_minimum_is_not_newer_than_the_tested_home_assistant() -> None:
         )
 
 
+def test_manifest_has_the_dependencies_the_kit_needs() -> None:
+    """manifest.json is the component's (copier writes it once): a kit feature added later
+    (http, cards, the panel) needs Home Assistant's http, frontend, panel_custom or websocket_api
+    set up first. mise run kit:update adds them."""
+    kitlock, _, _ = _lock()
+    problems = [
+        p for p in kitlock.setting_problems(ROOT, component_domain()) if "manifest.json" in p
+    ]
+    assert not problems, "\n".join(problems)
+
+
+def test_hacs_installs_the_release_zip_with_a_frontend() -> None:
+    """With a frontend (a panel or cards) the built files are not in git: hacs.json has
+    zip_release and filename <domain>.zip (the release workflow's zip), or HACS installs from
+    source and users get no frontend. mise run kit:update adds them."""
+    kitlock, _, _ = _lock()
+    problems = [
+        p for p in kitlock.setting_problems(ROOT, component_domain()) if "manifest.json" not in p
+    ]
+    assert not problems, "\n".join(problems)
+
+
 def _created_issues() -> list[tuple[str, int, str, set[str] | None]]:
     """(file, line, translation_key, placeholder names or None when not literal) of every repair
     issue the integration creates (async_create_issue / create_issue with a literal key)."""
@@ -395,14 +417,23 @@ def test_repair_issues_are_translated() -> None:
     assert not problems, "\n".join(problems)
 
 
+STORE_TOO_NEW = (
+    "{name} was saved by a newer release of the integration (version {version}): install that "
+    "release again, or restore a backup."
+)
 # The errors each kit module raises, translated with the integration's exceptions.<key>.
 KIT_ERRORS = {
     "access": {
         "not_allowed": "You are not allowed to do this.",
         "invalid_grant": "Not a valid grant: {error}",
+        "store_too_new": STORE_TOO_NEW,
     },
+    "store": {"store_too_new": STORE_TOO_NEW},
+    "coordinator": {"store_too_new": STORE_TOO_NEW},  # its quota is a VersionedStore
     "database": {"database_closed": "{name} is closed; reload the integration."},
     "panel": {"frontend_missing": "The panel is missing ({module}): reinstall the integration."},
+    "frontend": {"frontend_missing": "The frontend is missing ({module}): reinstall it."},
+    "cards": {"frontend_missing": "The cards are missing ({module}): reinstall the integration."},
 }
 
 
@@ -418,7 +449,8 @@ def test_errors_the_kit_raises_are_translated() -> None:
     exceptions = json.loads((folder / "translations" / "en.json").read_text()).get("exceptions", {})
     missing = []
     for module, keys in KIT_ERRORS.items():
-        pattern = re.compile(rf"_kit(\.{module}\b|\s+import\s+.*\b{module}\b)|from \.{module} ")
+        # the component's own `from .store import ...` is its own module, never the kit's
+        pattern = re.compile(rf"_kit(\.{module}\b|\s+import\s+.*\b{module}\b)")
         if not any(pattern.search(text) for text in own):
             continue
         missing += [

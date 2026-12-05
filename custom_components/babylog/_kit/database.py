@@ -122,7 +122,7 @@ class DatabaseAccess:
         """A backup holds the writes."""
         return self._held
 
-    async def run(self, func: Callable[..., Any], *args: Any) -> Any:
+    async def run[T](self, func: Callable[..., T], *args: Any) -> T:
         """`func(*args)` in the executor (a read, or work beside the database); DatabaseClosed
         once closing has started, except inside a write that was already under way."""
         writer = self._writer is not None and asyncio.current_task() is self._writer
@@ -169,15 +169,16 @@ class DatabaseAccess:
                 self._writer = None
                 self._no_write.set()
 
-    async def write(self, func: Callable[..., Any], *args: Any) -> Any:
+    async def write[T](self, func: Callable[..., T], *args: Any) -> T:
         """`func(*args)` in the executor under the write lock."""
         async with self.writing():
             return await self.run(func, *args)
 
     async def hold_writes(self, wait: float = HOLD_WAIT) -> bool:
         """Wait for a running write (at most `wait` seconds), then hold new ones until
-        release_writes (a backup copies the file meanwhile). False when not held: closed, or a
-        write still running after the wait (the backup goes ahead; a warning says so)."""
+        release_writes (a backup copies the file meanwhile). False when not held: closed (also when
+        closing started during the wait), or a write still running after the wait (the backup
+        goes ahead; a warning says so)."""
         if self._held:
             return True
         if self._closed:
@@ -192,6 +193,9 @@ class DatabaseAccess:
                 self.name,
                 wait,
             )
+            return False
+        if self._closed:  # closing started while the backup waited: close() goes next
+            self._lock.release()
             return False
         self._held = True
         _LOGGER.debug("Backup starting: writes to %s wait", self.name)

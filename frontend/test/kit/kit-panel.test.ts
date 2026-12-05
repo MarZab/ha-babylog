@@ -30,6 +30,29 @@ class KitTestPanel extends KitPanel {
 }
 customElements.define("kit-test-panel", KitTestPanel);
 
+class KitHooksPanel extends KitPanel {
+  protected heading() {
+    return html`<b id="heading">Mine</b>`;
+  }
+
+  protected renderToolbarStart() {
+    return html`<a id="back" href="/kit">Back</a>`;
+  }
+
+  protected renderActions() {
+    return html`<button id="refresh">Refresh</button>`;
+  }
+
+  protected renderTabs() {
+    return html`<nav id="tabs">Day</nav>`;
+  }
+
+  protected renderContent() {
+    return html`<span id="value">content</span>`;
+  }
+}
+customElements.define("kit-hooks-panel", KitHooksPanel);
+
 const panelInfo = { component_name: "custom", url_path: "kit", title: "Kit", icon: null, config: {} };
 
 afterEach(() => document.body.replaceChildren());
@@ -74,6 +97,37 @@ describe("KitPanel", () => {
     });
     const el = await mount<KitTestPanel>("kit-test-panel", { hass });
     expect([el.lang_, el.tz_]).toEqual(["sl", "Europe/Ljubljana"]);
+  });
+
+  it("hands the menu button hass and narrow; no actions or tabs by default", async () => {
+    const hass = fakeHass({ "kit_test/get": () => ({ value: 1 }) });
+    const el = await mount<KitTestPanel>("kit-test-panel", { hass, panel: panelInfo, narrow: true });
+    const menu = el.shadowRoot!.querySelector("ha-menu-button") as HTMLElement & {
+      hass?: unknown;
+      narrow?: boolean;
+    };
+    expect(menu.hass).toBe(hass);
+    expect(menu.narrow).toBe(true);
+    expect(el.shadowRoot!.querySelector(".toolbar .actions")).toBeNull();
+    expect(el.shadowRoot!.querySelector(".tabs")).toBeNull();
+  });
+
+  it("draws the toolbar from its hooks: start, a heading template, actions and tabs", async () => {
+    const el = await mount<KitHooksPanel>("kit-hooks-panel", { hass: fakeHass(), panel: panelInfo });
+    const root = el.shadowRoot!;
+    const toolbar = root.querySelector(".toolbar")!;
+    expect(toolbar.querySelector("ha-menu-button")).toBeNull(); // the back link instead
+    expect(toolbar.firstElementChild!.id).toBe("back");
+    expect(toolbar.querySelector(".title #heading")!.textContent).toBe("Mine");
+    expect(toolbar.lastElementChild!.matches(".actions")).toBe(true);
+    expect(toolbar.querySelector(".actions #refresh")).not.toBeNull();
+    expect(root.querySelector(".toolbar + .tabs #tabs")).not.toBeNull();
+    expect(root.querySelector("main #value")!.textContent).toBe("content");
+  });
+
+  it("fills the theme variables the page lacks", async () => {
+    const el = await mount<KitTestPanel>("kit-test-panel", { hass: fakeHass() });
+    expect(el.style.getPropertyValue("--ha-color-primary-50")).not.toBe("");
   });
 
   it("errorText reads errors, HA's { code, message } and anything else", () => {

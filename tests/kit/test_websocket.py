@@ -5,6 +5,7 @@ Do not edit: `mise run kit:update` replaces this folder.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 from typing import Any
 
@@ -98,3 +99,37 @@ async def test_a_subscription_sends_events_until_unsubscribed(
     await client.send_json_auto_id({"type": "unsubscribe_events", "subscription": subscribed["id"]})
     assert (await client.receive_json())["success"]
     assert listeners == []
+
+
+async def test_a_subscription_set_up_after_the_connection_closed_is_stopped(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    """The panel went away while the handler set up: what it set up is stopped at once (Home
+    Assistant unsubscribed the connection's subscriptions before this one was there)."""
+    kit = _kit()
+    assert await async_setup_component(hass, "websocket_api", {})
+    started, go = asyncio.Event(), asyncio.Event()
+    connections: list[websocket_api.ActiveConnection] = []
+    stopped: list[bool] = []
+
+    @kit.subscription({probatio.Required("type"): "kit_test/slow"})
+    async def subscribe(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+        send: Any,
+    ) -> Any:
+        connections.append(connection)
+        started.set()
+        await go.wait()
+        return lambda: stopped.append(True)
+
+    kit.async_register(hass, subscribe)
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "kit_test/slow"})
+    await started.wait()
+    connections[0].async_handle_close()  # the panel disconnected
+    go.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert stopped == [True]
+    assert not connections[0].subscriptions

@@ -30,6 +30,8 @@ jobs:
 
   # Every task is a Python file with a shebang (tools/kit/, the component's tools/tasks/), which
   # mise reads on Windows: the task list loads, lint runs, and the release task shows the version.
+  # The kit's files are checked by their hashes (kit:status, tests/kit/test_kit.py): on a Windows
+  # checkout too.
   windows:
     runs-on: windows-latest
     env:
@@ -46,6 +48,8 @@ jobs:
       - run: mise tasks
       - run: mise run lint
       - run: mise run release
+      - run: mise run kit:status
+      - run: mise run test -- tests/kit/test_kit.py
 
   # The tests on the oldest Home Assistant hacs.json claims (nothing is committed; passes at once
   # when that is the release the tests run on). Newer releases: next-home-assistant.yaml, weekly.

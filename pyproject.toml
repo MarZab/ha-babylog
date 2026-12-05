@@ -23,7 +23,7 @@ test = [
   "pytest-homeassistant==2026.12.0",
   "pytest-cov",  # mise run check's coverage
   "pytest-timeout",  # a hung test fails instead of blocking CI
-  # What the frontend integration of that Home Assistant requires; panel tests load it.
+  # What the frontend integration of that Home Assistant requires; panel and card tests load it.
   "home-assistant-frontend==20261125.4",
   # Babylog loads cloud (pairing), backup and frontend: their requirements at that Home Assistant
   "hass-nabucasa==2.9.1",

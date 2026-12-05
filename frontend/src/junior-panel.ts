@@ -20,9 +20,11 @@ import { mdiChevronLeft, mdiCog } from "@mdi/js";
 import { css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 
 import { KitPanel } from "./kit/kit-panel.js";
+import { checkedOf } from "./kit/fields.js";
 import "./kit/ha/switch.js";
+import "./kit/wa-icon.js";
 import type { HomeAssistant } from "./kit/types.js";
-import { baseStyles, day, errMsg, iconButton, locOf, setTimeZone, today } from "./babylog/common.js";
+import { baseStyles, day, errMsg, locOf, setTimeZone, today } from "./babylog/common.js";
 import type { Baby, Ctx } from "./babylog/types.js";
 
 export const TABS = [
@@ -307,15 +309,11 @@ export class JuniorPanel extends KitPanel {
           : nothing}
         <div class="title">${this.heading()}</div>
         ${baby
-          ? iconButton({
-              class: "gear",
-              path: mdiCog,
-              label: `${baby.name}: settings`,
-              onClick: () => {
+          ? html`<ha-icon-button class="iconbtn gear" .path=${mdiCog} .label=${`${baby.name}: settings`}
+              @click=${() => {
                 this._settingsOpen = !this._settingsOpen;
                 this.requestUpdate();
-              },
-            })
+              }}></ha-icon-button>`
           : nothing}
       </div>
       ${this._settingsOpen && baby ? this._settings(baby) : nothing}
@@ -338,7 +336,7 @@ export class JuniorPanel extends KitPanel {
       <label class="toggle-row">
         <span><b>Breastfeeding</b><small>Offer breast feeds (left / right) when adding entries</small></span>
         <ha-switch .checked=${st.breastfeeding !== false} data-setting="breastfeeding"
-          @change=${(ev: Event) => void this._saveSetting("breastfeeding", (ev.target as HTMLInputElement).checked)}></ha-switch>
+          @change=${(ev: Event) => void this._saveSetting("breastfeeding", checkedOf(ev))}></ha-switch>
       </label>
       ${this._settingsError ? html`<div class="serr">${this._settingsError}</div>` : nothing}
     </div>`;

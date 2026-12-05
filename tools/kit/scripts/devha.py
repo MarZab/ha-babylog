@@ -1,7 +1,7 @@
 """A client for the dev Home Assistant, for this component's scripted checks (an e2e script in
 tools/scripts/). Standard library only.
 
-A script of the component's own (tools/scripts/, run by a task in tools/tasks.toml) puts this
+A script of the component's own (tools/scripts/, run by a task in tools/tasks/) puts this
 folder on sys.path and calls devenv.prepare() for DEV_PORT, the compose files and the dev Home
 Assistant's first configuration:
 

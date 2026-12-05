@@ -3,7 +3,7 @@
 The records live in /config/babylog/babylog.db (store.py, db.py), which Home
 Assistant backups include (backup.py keeps the file consistent while they copy
 it). Removing the integration leaves the database in place; adding it again
-picks the records up.
+picks the records up (async_remove_entry).
 """
 
 from __future__ import annotations
@@ -23,7 +23,8 @@ from homeassistant.util.hass_dict import HassKey
 
 from . import websocket_api
 from ._kit.panel import Panel, async_register_panel, async_remove_panel, async_serve_frontend
-from .const import BINARY_SENSOR_KEYS, DOMAIN, PANEL_URL_PATH, SENSOR_KEYS
+from ._kit.remove import async_remove_data
+from .const import BINARY_SENSOR_KEYS, DB_FILE, DB_FOLDER, DOMAIN, PANEL_URL_PATH, SENSOR_KEYS
 from .db import DatabaseError
 from .entity import device_identifier
 from .pairing import async_setup_pairing
@@ -123,4 +124,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: BabyLogConfigEntry) -> 
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """The integration deleted: the panel and the frontend's cached copies go; the records (the
+    database, its photos next to it) stay, and adding it again uses them. The pairing secret (the
+    webhook id) was in the entry and goes with it, so paired phones pair again."""
     async_remove_panel(hass, PANEL)
+    await async_remove_data(hass, entry, kept=[hass.config.path(DB_FOLDER, DB_FILE)])

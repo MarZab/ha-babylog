@@ -111,6 +111,43 @@ async def test_backup_hooks_hold_every_loaded_entry(hass: HomeAssistant) -> None
     assert not loaded.runtime_data.held
 
 
+async def test_closing_while_a_backup_waits_for_a_write_does_not_hang(hass: HomeAssistant) -> None:
+    """The entry is unloaded while a backup waits for a running write: the backup does not get
+    the hold (the database is closed), and closing finishes."""
+    db = _kit("database").DatabaseAccess(hass, name="kit.db")
+    gate, closed = Gate(), []
+    write = hass.async_create_task(db.write(gate, "row"))
+    await _started(hass, gate)
+    hold = hass.async_create_task(db.hold_writes(wait=5))
+    await asyncio.sleep(0.05)
+    closing = hass.async_create_task(db.close(closed.append, "closed"))
+    await asyncio.sleep(0.05)
+    gate.go.set()
+    await write
+    assert not await hold
+    assert not db.held
+    async with asyncio.timeout(2):
+        await closing
+    assert closed == ["closed"]
+
+
+async def test_the_backup_releases_what_it_held_whatever_the_entry_state(
+    hass: HomeAssistant,
+) -> None:
+    """An entry being unloaded when the backup ends is still released."""
+    database, backup = _kit("database"), _kit("backup")
+    entry = MockConfigEntry(domain="kit_test")
+    entry.add_to_hass(hass)
+    entry.mock_state(hass, ConfigEntryState.LOADED)
+    entry.runtime_data = database.DatabaseAccess(hass)
+    pre, post = backup.hold_writes_during_backup("kit_test", lambda e: e.runtime_data)
+    await pre(hass)
+    assert entry.runtime_data.held
+    entry.mock_state(hass, ConfigEntryState.UNLOAD_IN_PROGRESS)
+    await post(hass)
+    assert not entry.runtime_data.held
+
+
 async def test_a_backup_does_not_wait_forever_for_a_write(hass: HomeAssistant) -> None:
     db = _kit("database").DatabaseAccess(hass, name="kit.db")
     gate = Gate()

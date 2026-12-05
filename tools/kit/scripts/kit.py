@@ -61,7 +61,8 @@ def script(name: str, *args: str) -> None:
     run(sys.executable, SCRIPTS / name, *args, env={"PYTHONPATH": path})
 
 
-def has_panel() -> bool:
+def has_frontend() -> bool:
+    """The frontend build (the panel or cards)."""
     return Path("package.json").is_file()
 
 
@@ -96,6 +97,8 @@ def lint(args: list[str]) -> int:
 
 @task("format")
 def format_(args: list[str]) -> int:
+    # formatted first: ruff check fails on what only the formatter fixes (a long line)
+    run("uv", "run", "ruff", "format", ".", *args)
     run("uv", "run", "ruff", "check", "--fix", ".")
     run("uv", "run", "ruff", "format", ".", *args)
     return 0
@@ -109,9 +112,9 @@ def type_(args: list[str]) -> int:
 
 @task("test")
 def test(args: list[str]) -> int:
-    """pytest (the integration's tests load the built panel; --exact drops packages the lock no
+    """pytest (the integration's tests load the built frontend; --exact drops packages the lock no
     longer has, so an old pytest plugin does not load)."""
-    if has_panel():
+    if has_frontend():
         frontend_build([])
     run("uv", "run", "--exact", "--group", "test", "pytest", *args)
     return 0
@@ -119,13 +122,13 @@ def test(args: list[str]) -> int:
 
 @task("check")
 def check(args: list[str]) -> int:
-    """What CI runs (after lint and type, its mise dependencies): the panel's types and build,
-    pytest with coverage, the panel's tests, then the component's own check:<name> tasks."""
-    if has_panel():
+    """What CI runs (after lint and type, its mise dependencies): the frontend's types and build,
+    pytest with coverage, the frontend's tests, then the component's own check:<name> tasks."""
+    if has_frontend():
         frontend_type([])
         frontend_build([])
     run("uv", "run", "--exact", "--group", "test", "pytest", "--cov", "--cov-report=term-missing")
-    if has_panel():
+    if has_frontend():
         frontend_test([])
     for name in own_checks():
         run("mise", "run", name)
@@ -208,17 +211,55 @@ def newest_home_assistant() -> str:
         return str(json.load(response)["info"]["version"])
 
 
-# --- the panel ------------------------------------------------------------------------------
+# --- the frontend ---------------------------------------------------------------------------
 
 
-def npm_ready() -> None:
-    """node_modules as package-lock.json says (npm ci); the very first run npm install, which
-    writes package-lock.json (commit it)."""
+def npm_lock_stale(package: Path, lock: Path) -> bool:
+    """package-lock.json is not what package.json asks for: its root entry has other
+    dependencies (kit:update adds dependencies to package.json only). The files, not their
+    times: a checkout or a copy changes those."""
+    wanted = json.loads(package.read_text(encoding="utf-8"))
+    locked = json.loads(lock.read_text(encoding="utf-8")).get("packages", {}).get("", {})
+    return any(
+        (wanted.get(group) or {}) != (locked.get(group) or {})
+        for group in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+    )
+
+
+def in_ci() -> bool:
+    """CI is set (GitHub Actions and most CI services set CI=true)."""
+    return os.environ.get("CI", "").lower() not in ("", "0", "false")
+
+
+def npm_ready() -> bool:
+    """node_modules as package-lock.json says (npm ci). On a dev machine npm install instead when
+    there is no package-lock.json yet or it is behind package.json; it writes package-lock.json
+    (commit it). In CI the lock is used as committed: npm ci, and a failure when it does not
+    match package.json, so CI and releases never build with dependencies that are not committed.
+    Returns whether package-lock.json changed."""
     lock, installed = Path("package-lock.json"), Path("node_modules/.package-lock.json")
-    if not lock.is_file():
+    before = lock.read_bytes() if lock.is_file() else None
+    stale = before is None or npm_lock_stale(Path("package.json"), lock)
+    if stale and in_ci():
+        if before is None:
+            raise TaskError(
+                "no package-lock.json: run `mise run frontend:build` on your machine and commit "
+                "package-lock.json"
+            )
+        raise TaskError(
+            "package-lock.json does not match package.json (CI installs only what is committed): "
+            "run `mise run frontend:build` on your machine and commit package-lock.json"
+        )
+    if stale:
         run("npm", "install", *NPM_QUIET)
     elif not installed.is_file() or lock.stat().st_mtime > installed.stat().st_mtime:
+        # not installed, or before the lock changed (a pull, a checkout); npm ci leaves
+        # node_modules newer, so the next task in the same run does not install again
         run("npm", "ci", *NPM_QUIET)
+    changed = (lock.read_bytes() if lock.is_file() else None) != before
+    if changed:
+        print("package-lock.json changed (npm install): commit it", file=sys.stderr)
+    return changed
 
 
 @task("frontend:build")
@@ -336,14 +377,39 @@ def dev_panel(args: list[str]) -> int:
     return 0
 
 
+@task("dev:card")
+def dev_card(args: list[str]) -> int:
+    """[--user user]: put the integration's cards (their stub configurations) on a dashboard of
+    the dev Home Assistant (/dev-cards, saved there), screenshots in light and dark in
+    .dev/screenshots/cards/; fails when a card is not in the card picker or does not render."""
+    user = args[args.index("--user") + 1] if "--user" in args else "dev"
+    devenv = dev()
+    devenv.prepare()
+    subprocess.run(
+        [sys.executable, str(SCRIPTS / "dev_token.py"), devenv.url(), "--user", user],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        env={**os.environ, **devenv.pythonpath()},
+    )
+    devenv.playwright(
+        SCRIPTS / "card_check.py",
+        devenv.url(),
+        domain().replace("_", "-"),
+        ".dev/screenshots/cards",
+        "--user",
+        user,
+    )
+    return 0
+
+
 @task("dev:install")
 def install(args: list[str]) -> int:
     """The integration into the dev Home Assistant (its dependency dev:up started it): build
-    the panel, restart, add it through the config flow. Only this repository's dev Home
+    the frontend, restart, add it through the config flow. Only this repository's dev Home
     Assistant: hosts get the integration through their own tooling."""
     devenv = dev()
     devenv.prepare()
-    if has_panel():
+    if has_frontend():
         frontend_build([])
     devenv.compose("restart", "homeassistant", capture=True)
     script("dev_install.py", devenv.url(), domain(), *args)
@@ -363,17 +429,18 @@ def _kit_import(*modules: str) -> str:
 
 FEATURE_USES = {
     "panel": _kit_import("panel"),
+    "websocket": _kit_import("websocket"),
+    "actions": _kit_import("services"),
     "database": _kit_import("database", "sqlite", "backup"),
-    "grants": _kit_import("access") + r"|from\s+\S*kit/grant-editor",
+    "grants": _kit_import("access"),
     "assist": _kit_import("llm"),
     "entities": _kit_import("entity", "renames"),
+    "http": _kit_import("http"),
+    "connection": _kit_import("connection", "coordinator"),
+    "cards": _kit_import("cards", "frontend") + r"|from\s+\S*kit/kit-card",
     "dev": r"(from|import)\s+(devha|devenv)\b",
     "next_ha": r"(?!)",
 }
-
-
-# Features merged into another one: kit.toml and the answers may still name them.
-MERGED = {"renames": "entities"}
 
 
 def kit_paths(lock_text: str) -> set[str]:
@@ -404,11 +471,11 @@ def own_files() -> list[Path]:
 
 def features_wanted() -> tuple[list[str], list[str]] | None:
     """kit.toml's features, and the ones the kit has now (.copier-answers.yml); None without
-    kit.toml (a component from before features: the update writes it)."""
+    kit.toml."""
     if not Path("kit.toml").is_file():
         return None
     wanted = tomllib.loads(Path("kit.toml").read_text(encoding="utf-8")).get("features", [])
-    wanted = sorted({MERGED.get(f, f) for f in wanted})
+    wanted = sorted(set(wanted))
     unknown = sorted(set(wanted) - set(FEATURE_USES))
     if unknown:
         raise TaskError(f"unknown features in kit.toml: {unknown} (see FEATURE_USES)")
@@ -418,9 +485,7 @@ def features_wanted() -> tuple[list[str], list[str]] | None:
     for line in block.splitlines()[1:]:
         if not line.startswith("- "):
             break
-        now.append(MERGED.get(line[2:].strip(), line[2:].strip()))
-    if "\nfeatures:" not in answers:  # from before features: it had them all
-        now = [f for f in FEATURE_USES if f != "panel" or "\npanel: true" in answers]
+        now.append(line[2:].strip())
     return sorted(wanted), sorted(now)
 
 
@@ -465,7 +530,19 @@ def kit_update(args: list[str]) -> int:
         kit_features = [f for f in chosen if f != "panel"]
         data = ["-d", f"features={json.dumps(kit_features)}", "-d", f"panel={'panel' in chosen}"]
     old_lock = Path(".kit-lock.json").read_text() if Path(".kit-lock.json").is_file() else ""
+    package = Path("package.json")
+    old_package = package.read_bytes() if package.is_file() else None
     run("uvx", f"copier=={COPIER_VERSION}", "update", "--skip-answered", *data, *args)
+    if package.is_file() and package.read_bytes() != old_package:
+        # the kit's package.json may name new dependencies: the lock follows, or `npm ci` fails
+        if shutil.which("npm"):
+            npm_ready()
+        else:
+            print(
+                "warning: package.json changed: run `mise run frontend:build` (it updates "
+                "package-lock.json) and commit package-lock.json",
+                file=sys.stderr,
+            )
     if chosen is not None and features and chosen != features[0]:
         # kit.toml (the component's own, copier leaves it) lists what the component now has
         text = Path("kit.toml").read_text(encoding="utf-8")
@@ -482,21 +559,28 @@ def kit_update(args: list[str]) -> int:
         if line[:2].strip() == "D" and path not in kit:
             subprocess.run(["git", "checkout", "--", path], check=True)
             print(f"kept {path} (the component's own; copier removed it)")
+    settings_after_update()
     for feature, files in unused_features().items():
         print(
             f"warning: the component does not use the {feature} feature's kit files "
             f"({', '.join(files)}); delete them by hand if it never will",
             file=sys.stderr,
         )
-    if Path("tools/tasks.toml").is_file():
-        print(
-            "warning: mise no longer reads tools/tasks.toml: turn each entry into a file task in "
-            "tools/tasks/ (see tools/README.md)",
-            file=sys.stderr,
-        )
     print()
     run("git", "status", "--short")
     return 0
+
+
+def settings_after_update() -> None:
+    """manifest.json and hacs.json are the component's (copier writes them once): add what the
+    kit's files now need there (dependencies, hacs.json's zip release), key by key, and warn
+    about what it cannot add (tests/kit/test_kit.py fails on it too)."""
+    import kitlock  # next to this file
+
+    for change in kitlock.complete_settings(Path.cwd(), domain()):
+        print(change)
+    for problem in kitlock.setting_problems(Path.cwd(), domain()):
+        print(f"warning: {problem}", file=sys.stderr)
 
 
 def unused_features() -> dict[str, list[str]]:
@@ -530,7 +614,7 @@ def kit_ha(args: list[str]) -> int:
 
 @task("release")
 def release(args: list[str]) -> int:
-    """VERSION|patch|minor|major|beta|rc|final [--dry-run] [--yes]"""
+    """VERSION|patch|minor|major|beta|rc|final [--dry-run] [--yes] [--branch]"""
     run("uv", "run", "python", SCRIPTS / "release.py", *args)
     return 0
 

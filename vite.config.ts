@@ -1,9 +1,9 @@
 // From ha-integration-kit (do not edit, `mise run kit:update` replaces it).
 // Builds every frontend/src/*.ts into custom_components/<DOMAIN>/frontend/<name>.js (Lit bundled,
-// shared code in chunks/), the folder _kit/panel.py serves under a content hash; frontend/public/
-// is copied as is (plain JS pages until they are ported). Web Awesome elements get the
-// integration's own names in the build (tools/kit/scripts/webawesome.ts). Tests: Vitest in
-// happy-dom.
+// shared code in chunks/), the folder _kit/frontend.py serves under a content hash (the panel's
+// and the cards' modules); frontend/public/ is copied as is (plain JS pages until they are
+// ported). Web Awesome elements get the integration's own names in the build
+// (tools/kit/scripts/webawesome.ts). Tests: Vitest in happy-dom.
 import { readdirSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -40,6 +40,10 @@ export default defineConfig(({ command }) => {
       lib: { entry: entries, formats: ["es"], fileName: (_format, name) => `${name}.js` },
       rolldownOptions: { output: { chunkFileNames: "chunks/[name]-[hash].js" } },
     },
+    // tests load packages as a browser would (Home Assistant's elements use browser-only exports)
+    ...(command === "build"
+      ? {}
+      : { ssr: { resolve: { externalConditions: ["browser"], conditions: ["browser"] } } }),
     test: {
       root: resolve(root, "frontend"),
       environment: "happy-dom",

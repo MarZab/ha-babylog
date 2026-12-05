@@ -1,145 +1,48 @@
-// The icon element for Web Awesome in panels (from ha-integration-kit; do not edit,
+// The icon element for Web Awesome in panels and cards (from ha-integration-kit; do not edit,
 // `mise run kit:update` replaces frontend/src/kit/). The kit's build uses it in place of Web
-// Awesome's own icon element (tools/kit/scripts/webawesome.ts), so <wa-icon> draws MDI with no
-// icon files to fetch: a panel's own icons as @mdi/js paths, Web Awesome's built-in icons
-// (checkmarks, chevrons, close, ...) as their MDI counterparts.
+// Awesome's own icon element (tools/kit/scripts/webawesome.ts), so <wa-icon> fetches no icon
+// files: a panel's own icons are @mdi/js paths, and Web Awesome's built-in icons (checkmarks,
+// chevrons, close, ...) are its own, as in Home Assistant, loaded the first time one is drawn
+// (a chunk of its own: a panel or card with only .path icons never loads them).
 //
 //   import { mdiBabyBottle } from "@mdi/js";
 //   html`<wa-icon .path=${mdiBabyBottle} label="Feeding"></wa-icon>`
 //
 // Without a label the icon is decorative (hidden from screen readers).
 
-import {
-  mdiAccount,
-  mdiArrowDown,
-  mdiArrowUp,
-  mdiCalendarBlankOutline,
-  mdiCheck,
-  mdiChevronDoubleLeft,
-  mdiChevronDoubleRight,
-  mdiChevronDown,
-  mdiChevronLeft,
-  mdiChevronRight,
-  mdiCircle,
-  mdiClockOutline,
-  mdiClose,
-  mdiCloseCircleOutline,
-  mdiClosedCaption,
-  mdiClosedCaptionOutline,
-  mdiCog,
-  mdiContentCopy,
-  mdiDotsHorizontal,
-  mdiDotsVertical,
-  mdiDragVertical,
-  mdiEyedropper,
-  mdiEyeOffOutline,
-  mdiEyeOutline,
-  mdiFastForward,
-  mdiFile,
-  mdiFileCode,
-  mdiFileExcel,
-  mdiFileImage,
-  mdiFileMusic,
-  mdiFilePdfBox,
-  mdiFilePowerpoint,
-  mdiFileVideo,
-  mdiFileWord,
-  mdiFilter,
-  mdiFullscreen,
-  mdiFullscreenExit,
-  mdiGauge,
-  mdiHelpCircleOutline,
-  mdiMagnify,
-  mdiMenu,
-  mdiMinus,
-  mdiPause,
-  mdiPictureInPictureBottomRight,
-  mdiPin,
-  mdiPlay,
-  mdiPlayCircle,
-  mdiPlus,
-  mdiRewind,
-  mdiSkipNext,
-  mdiSkipPrevious,
-  mdiStar,
-  mdiStarOutline,
-  mdiSwapVertical,
-  mdiTableColumn,
-  mdiUpload,
-  mdiVolumeHigh,
-  mdiVolumeLow,
-  mdiVolumeOff,
-  mdiZipBox,
-} from "@mdi/js";
 import { css, html, LitElement, nothing, svg } from "lit";
+import { unsafeSVG } from "lit/directives/unsafe-svg.js";
 
 declare const __KIT_WA_PREFIX__: string;
 
-/** Web Awesome's own icons (its "system" set, Font Awesome names) as MDI. Regular variants
- * that differ are "regular:<name>". */
-export const WEB_AWESOME_ICONS: Record<string, string> = {
-  "angles-left": mdiChevronDoubleLeft,
-  "angles-right": mdiChevronDoubleRight,
-  "arrow-down": mdiArrowDown,
-  "arrow-up": mdiArrowUp,
-  backward: mdiRewind,
-  "backward-step": mdiSkipPrevious,
-  bars: mdiMenu,
-  calendar: mdiCalendarBlankOutline,
-  check: mdiCheck,
-  "chevron-down": mdiChevronDown,
-  "chevron-left": mdiChevronLeft,
-  "chevron-right": mdiChevronRight,
-  circle: mdiCircle,
-  "circle-question": mdiHelpCircleOutline,
-  "circle-xmark": mdiCloseCircleOutline,
-  clock: mdiClockOutline,
-  "closed-captioning": mdiClosedCaption,
-  "closed-captioning-slash": mdiClosedCaptionOutline,
-  compress: mdiFullscreenExit,
-  copy: mdiContentCopy,
-  ellipsis: mdiDotsHorizontal,
-  "ellipsis-vertical": mdiDotsVertical,
-  expand: mdiFullscreen,
-  eye: mdiEyeOutline,
-  "eye-slash": mdiEyeOffOutline,
-  eyedropper: mdiEyedropper,
-  file: mdiFile,
-  "file-audio": mdiFileMusic,
-  "file-code": mdiFileCode,
-  "file-excel": mdiFileExcel,
-  "file-image": mdiFileImage,
-  "file-pdf": mdiFilePdfBox,
-  "file-powerpoint": mdiFilePowerpoint,
-  "file-video": mdiFileVideo,
-  "file-word": mdiFileWord,
-  "file-zipper": mdiZipBox,
-  filter: mdiFilter,
-  forward: mdiFastForward,
-  "forward-step": mdiSkipNext,
-  gauge: mdiGauge,
-  gear: mdiCog,
-  "grip-vertical": mdiDragVertical,
-  indeterminate: mdiMinus,
-  "magnifying-glass": mdiMagnify,
-  minus: mdiMinus,
-  pause: mdiPause,
-  "picture-in-picture": mdiPictureInPictureBottomRight,
-  play: mdiPlay,
-  "play-circle": mdiPlayCircle,
-  plus: mdiPlus,
-  star: mdiStar,
-  "regular:star": mdiStarOutline,
-  "table-columns": mdiTableColumn,
-  thumbtack: mdiPin,
-  "up-down": mdiSwapVertical,
-  upload: mdiUpload,
-  user: mdiAccount,
-  volume: mdiVolumeHigh,
-  "volume-low": mdiVolumeLow,
-  "volume-xmark": mdiVolumeOff,
-  xmark: mdiClose,
-};
+type SystemIcons = Record<string, Record<string, string>>;
+let systemIcons: SystemIcons | undefined;
+let loading: Promise<SystemIcons> | undefined;
+
+const importSystemIcons = async (): Promise<SystemIcons> =>
+  (await import("@home-assistant/webawesome/dist/components/icon/library.system.js")).icons;
+
+/** Web Awesome's built-in icons (its "system" library: Font Awesome's SVGs), loaded once; when
+ * loading fails (offline, a new version's chunk gone), the next call tries again. `load`: for
+ * tests. */
+export function loadSystemIcons(load = importSystemIcons): Promise<SystemIcons> {
+  loading ??= load().then(
+    (icons) => (systemIcons = icons),
+    (error: unknown) => {
+      loading = undefined;
+      throw error;
+    },
+  );
+  return loading;
+}
+
+/** A built-in icon's SVG, as Web Awesome's system library picks it (solid unless the variant
+ * says otherwise, then regular, then a question mark). */
+export function systemIcon(icons: SystemIcons, name: string, variant = "solid"): string {
+  return (
+    icons[variant]?.[name] ?? icons.regular[name] ?? icons.regular["circle-question"] ?? ""
+  );
+}
 
 export class KitWaIcon extends LitElement {
   static properties = {
@@ -171,6 +74,10 @@ export class KitWaIcon extends LitElement {
       fill: currentColor;
       overflow: visible;
     }
+    /* Web Awesome's own icons, as its icon element draws them (their own viewBox) */
+    :host([name]) svg {
+      width: auto;
+    }
   `;
 
   /** An @mdi/js path (or any 24x24 SVG path). */
@@ -181,24 +88,44 @@ export class KitWaIcon extends LitElement {
   /** What the icon means, for screen readers; without it the icon is decorative. */
   declare label: string | undefined;
 
-  private get drawn(): string | undefined {
-    if (this.path) return this.path;
-    if (!this.name) return undefined;
-    return WEB_AWESOME_ICONS[`${this.variant}:${this.name}`] ?? WEB_AWESOME_ICONS[this.name];
+  render() {
+    if (this.path) {
+      return html`<svg
+        part="svg"
+        viewBox="0 0 24 24"
+        role=${this.label ? "img" : "presentation"}
+        aria-label=${this.label || nothing}
+        aria-hidden=${this.label ? nothing : "true"}
+      >
+        ${svg`<path d=${this.path}></path>`}
+      </svg>`;
+    }
+    if (!this.name) return nothing;
+    if (!systemIcons) {
+      // when loading fails the icon stays empty; its next render tries again
+      loadSystemIcons().then(
+        () => this.requestUpdate(),
+        () => undefined,
+      );
+      return nothing;
+    }
+    // the package's own SVG text, not data from the page
+    return unsafeSVG(systemIcon(systemIcons, this.name, this.variant));
   }
 
-  render() {
-    const d = this.drawn;
-    if (!d) return nothing;
-    return html`<svg
-      part="svg"
-      viewBox="0 0 24 24"
-      role=${this.label ? "img" : "presentation"}
-      aria-label=${this.label || nothing}
-      aria-hidden=${this.label ? nothing : "true"}
-    >
-      ${svg`<path d=${d}></path>`}
-    </svg>`;
+  updated(): void {
+    const drawn = this.shadowRoot?.querySelector("svg");
+    if (!drawn || this.path) return;
+    drawn.setAttribute("part", "svg");
+    if (this.label) {
+      drawn.setAttribute("role", "img");
+      drawn.setAttribute("aria-label", this.label);
+      drawn.removeAttribute("aria-hidden");
+    } else {
+      drawn.setAttribute("role", "presentation");
+      drawn.setAttribute("aria-hidden", "true");
+      drawn.removeAttribute("aria-label");
+    }
   }
 }
 

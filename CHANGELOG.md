@@ -2,6 +2,13 @@
 
 All notable changes to Junior Baby Log are listed here. Versions follow [Semantic Versioning](https://semver.org/); pre-releases use Home Assistant's style (`1.0.0b1`, `1.0.0rc1`). `mise run release` releases a version; its section here becomes the GitHub release text.
 
+## Unreleased
+
+- Deleting the integration keeps the baby log database and photos in `/config/babylog/` (the log
+  says where) and removes only its caches.
+- The panel uses the kit's Home Assistant icon buttons and field helpers (hovering an icon
+  button shows Home Assistant's highlight).
+
 ## 0.4.1
 
 The first published release (0.4.0 was tagged, but its release did not publish): feeds, sleeps and

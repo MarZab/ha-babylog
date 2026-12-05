@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
+import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.babylog.const import DOMAIN
@@ -68,6 +70,26 @@ async def test_records_survive_reload_and_removal(
     assert await hass.config_entries.async_setup(again.entry_id)
     await hass.async_block_till_done()
     assert (await again.runtime_data.async_list())["count"] == 1
+
+
+async def test_deleting_removes_caches_keeps_records(
+    hass: HomeAssistant, entry: MockConfigEntry, db_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    await entry.runtime_data.async_upsert([record("A")], [{"id": BABY, "name": "Ana"}])
+    photo = db_path.parent / "2026" / "12" / "05" / "P.jpg"
+    photo.parent.mkdir(parents=True)
+    photo.write_bytes(b"jpeg")
+    cache = Path(hass.config.path(".cache", DOMAIN))
+    (cache / "frontend" / "old").mkdir(parents=True, exist_ok=True)
+    with caplog.at_level(logging.INFO, "custom_components.babylog._kit.remove"):
+        assert await hass.config_entries.async_remove(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert not (cache / "frontend" / "old").exists()
+    assert db_path.exists()
+    assert photo.read_bytes() == b"jpeg"
+    assert str(db_path) in caplog.text
+    assert hass.data.get("frontend_panels", {}).get("junior") is None
 
 
 async def test_unusable_database_fails_setup(hass: HomeAssistant, db_path: Path) -> None:

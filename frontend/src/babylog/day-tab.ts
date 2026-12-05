@@ -13,7 +13,7 @@ import { css, html, nothing, svg, type SVGTemplateResult, type TemplateResult } 
 
 import { addDays, addMonths, clock, diffDays, weekday } from "../kit/dates.js";
 import "../kit/ha/button.js";
-import { baseStyles, C, day, dayOfMonth, errMsg, hm, iconButton, JuniorTab, pad, spinner, tile, timeOf, today } from "./common.js";
+import { baseStyles, C, day, dayOfMonth, errMsg, hm, JuniorTab, pad, spinner, tile, timeOf, today } from "./common.js";
 import "./journal.js";
 import type { JuniorJournal } from "./journal.js";
 import type { DayData } from "./types.js";
@@ -129,14 +129,16 @@ export class DayTab extends JuniorTab {
         <small>${day(d, lang, { weekday: "narrow" })}</small><b>${dayOfMonth(d)}</b></button>`;
     });
     return html`<div class="daybar">
-      ${iconButton({ class: "prev-day", path: mdiChevronLeft, label: "Previous day", disabled: !this._open(addDays(sel, -1)), onClick: () => this._go(addDays(sel, -1)) })}
+      <ha-icon-button class="iconbtn prev-day" .path=${mdiChevronLeft} label="Previous day" .disabled=${!this._open(addDays(sel, -1))}
+        @click=${() => this._go(addDays(sel, -1))}></ha-icon-button>
       <button class="datebtn${this._picker ? " open" : ""}" aria-haspopup="dialog" aria-expanded=${String(!!this._picker)} title="Pick a day"
         @click=${() => this._togglePicker()}>
         <span class="big">${dayOfMonth(sel)}</span>
         <span class="dtext"><b>${rel ? `${rel} · ${wd}` : wd}</b><small>${month}</small></span>
         <span class="caret">▾</span>
       </button>
-      ${iconButton({ class: "next-day", path: mdiChevronRight, label: "Next day", disabled: !(sel < now), onClick: () => this._go(addDays(sel, 1)) })}
+      <ha-icon-button class="iconbtn next-day" .path=${mdiChevronRight} label="Next day" .disabled=${!(sel < now)}
+        @click=${() => this._go(addDays(sel, 1))}></ha-icon-button>
       <div class="week">${week}</div>
       <span class="grow"></span>
       ${this._loading ? spinner() : nothing}
@@ -162,9 +164,11 @@ export class DayTab extends JuniorTab {
     });
     return html`<div class="picker" role="dialog" aria-label="Pick a day">
       <div class="phead">
-        ${iconButton({ class: "pprev", path: mdiChevronLeft, label: "Previous month", disabled: !!this._firstDay && prevMonth < this._firstDay, onClick: () => this._month(-1) })}
+        <ha-icon-button class="iconbtn pprev" .path=${mdiChevronLeft} label="Previous month" .disabled=${!!this._firstDay && prevMonth < this._firstDay}
+          @click=${() => this._month(-1)}></ha-icon-button>
         <b>${day(first, lang, { month: "long", year: "numeric" })}</b>
-        ${iconButton({ class: "pnext", path: mdiChevronRight, label: "Next month", disabled: next > now, onClick: () => this._month(1) })}
+        <ha-icon-button class="iconbtn pnext" .path=${mdiChevronRight} label="Next month" .disabled=${next > now}
+          @click=${() => this._month(1)}></ha-icon-button>
       </div>
       <div class="pgrid">${names}${Array.from({ length: lead }, () => html`<span></span>`)}${cells}</div>
       <div class="pfoot"><ha-button class="link" appearance="plain" size="s" @click=${() => this._go(today())}>Today</ha-button></div>

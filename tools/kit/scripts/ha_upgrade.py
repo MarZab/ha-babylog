@@ -178,7 +178,8 @@ def main(argv: list[str]) -> int:
     if not published(version):
         print(f"pytest-homeassistant {version} is not on PyPI (yet)", file=sys.stderr)
         return 1
-    panel = "panel: true" in Path(".copier-answers.yml").read_text()
+    answers = Path(".copier-answers.yml").read_text()
+    panel = "panel: true" in answers or "\n- cards" in answers  # the frontend build
     if "--trial" in rest:
         return trial(version, panel)
     data = ["--data", f"ha_version={version}"]

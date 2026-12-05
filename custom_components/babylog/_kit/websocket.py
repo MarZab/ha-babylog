@@ -11,7 +11,10 @@ Home Assistant (a HomeAssistantError with its translated message). admin=True re
 non-admin users; access=Need(...) (access.py) refuses anyone without that grant.
 
 A subscription (live updates for a panel) gets `send(data)`, an event to this subscriber, and
-returns how to stop; Home Assistant calls that when the panel unsubscribes or disconnects:
+returns how to stop; Home Assistant calls that when the panel unsubscribes or disconnects (also
+when it disconnected while the handler was setting up). With access=, the grant is checked again
+whenever the grants or who they reach change (access.async_listen); when it no longer passes the
+subscriber gets the refusal as an error and the subscription stops:
 
     @subscription({probatio.Required("type"): f"{DOMAIN}/subscribe"})
     async def ws_subscribe(hass, connection, msg, send):
@@ -77,7 +80,8 @@ def subscription(
     schema: Mapping[Any, Any], *, admin: bool = False, access: Need | None = None
 ) -> Callable[[SubscribeHandler], websocket_api.WebSocketCommandHandler]:
     """A subscription command: the handler sets up what calls `send(data)` and returns how to stop
-    it; the result is sent once it is set up."""
+    it; the result is sent once it is set up. Closed meanwhile: stopped at once. With access=,
+    ended (the refusal sent, then stopped) when the grants change and it no longer passes."""
 
     def wrap(func: SubscribeHandler) -> websocket_api.WebSocketCommandHandler:
         async def subscribe(
@@ -86,15 +90,63 @@ def subscription(
             msg_id = msg["id"]
 
             @callback
+            def setting_up() -> None:
+                """Taken away (and called) by Home Assistant when the connection closes or the
+                panel unsubscribes before the handler is done."""
+
+            @callback
             def send(data: Any) -> None:
                 connection.send_message(websocket_api.event_message(msg_id, data))
 
-            connection.subscriptions[msg_id] = await func(hass, connection, msg, send)
+            connection.subscriptions[msg_id] = setting_up
+            try:
+                stop = await func(hass, connection, msg, send)
+            except BaseException:
+                if connection.subscriptions.get(msg_id) is setting_up:
+                    del connection.subscriptions[msg_id]
+                raise
+            if connection.subscriptions.get(msg_id) is not setting_up:  # gone meanwhile
+                stop()
+                return
+            if access is not None:
+                stop = _rechecked(hass, connection, msg, access, stop)
+            connection.subscriptions[msg_id] = stop
             connection.send_result(msg_id)
 
         return command(schema, admin=admin, access=access)(subscribe)
 
     return wrap
+
+
+def _rechecked(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+    need: Need,
+    stop: CALLBACK_TYPE,
+) -> CALLBACK_TYPE:
+    """`stop`, and the subscription's grant checked again after every change of the grants or of
+    who they reach: refused, the error is sent and the subscription stopped."""
+    grants = _grants()
+    access = grants.access_of(hass, need.domain)
+
+    @callback
+    def changed() -> None:
+        try:
+            access.require(grants.who_of_connection(connection), need.level, need.resource(msg))
+        except grants.NotAllowed as err:
+            if (unsubscribe := connection.subscriptions.pop(msg["id"], None)) is not None:
+                connection.async_handle_exception(msg, err)
+                unsubscribe()
+
+    unlisten = access.async_listen(changed)
+
+    @callback
+    def stop_all() -> None:
+        unlisten()
+        stop()
+
+    return stop_all
 
 
 @callback

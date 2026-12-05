@@ -13,11 +13,13 @@ min_version = "2026.8.13"
 [tools]
 python = "3.14"
 uv = "0.13.6"
-node = "24"  # the panel build (frontend:*)
+node = "24"  # the frontend build, panel and cards (frontend:*)
 
 [env]
-# Our own .venv, also when checked out inside another mise project that points uv elsewhere.
-UV_PROJECT_ENVIRONMENT = "{{config_root}}/.venv"
+# Our own .venv, also when checked out inside another mise project that points uv elsewhere; an
+# UV_PROJECT_ENVIRONMENT exported before mise runs wins (a sandbox or container sharing this folder
+# with another system keeps its own venv instead of rebuilding this one).
+UV_PROJECT_ENVIRONMENT = "{{ get_env(name='UV_PROJECT_ENVIRONMENT', default=config_root ~ '/.venv') }}"
 # Python reads files and git's output as UTF-8 on Windows too.
 PYTHONUTF8 = "1"
 DOMAIN = "babylog"

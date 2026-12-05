@@ -4,6 +4,7 @@ conversation agent using the Assist API, through Home Assistant's `llm` platform
 In the integration's own llm.py (Home Assistant loads it; no manifest dependency):
 
     from homeassistant.components.llm import LLMTools
+    from homeassistant.core import callback
     from homeassistant.helpers.llm import LLM_API_ASSIST
     import probatio                         # Home Assistant's validator
 
@@ -17,7 +18,7 @@ In the integration's own llm.py (Home Assistant loads it; no manifest dependency
     def async_get_tools(hass, llm_context, api_id):
         if api_id != LLM_API_ASSIST or not exposed(hass, DOMAIN, llm_context):
             return None
-        return LLMTools(tools=[last_feed], prompt="...")    # prompt: optional, short
+        return LLMTools(tools=[jars], prompt="...")    # prompt: optional, short
 
 Tools are named `<domain>__<name>` (as Home Assistant asks) and read-only unless writes=True.
 `exposed` offers them only when the user exposed one of the integration's entities to that

@@ -10,7 +10,7 @@ import { dateOf, formatDate, type Loc, minutesOf } from "../kit/dates.js";
 import { errorText } from "../kit/kit-panel.js";
 import { cardStyles } from "../kit/styles.js";
 import "../kit/ha/button.js";
-import "../kit/wa-icon.js";
+import "../kit/ha/icon-button.js";
 import type { Ctx } from "./types.js";
 
 export const C = {
@@ -99,29 +99,6 @@ export function tile(label: string, value: string, sub: string, color: string, p
       <div class="tsub">${sub}</div>
     </div>
   </div>`;
-}
-
-export interface IconButtonOptions {
-  class?: string;
-  /** An @mdi/js path. */
-  path: string;
-  /** What it does: its tooltip, and its name for screen readers. */
-  label: string;
-  onClick: (ev: MouseEvent) => void;
-  disabled?: boolean;
-}
-
-/** An icon-only button: Home Assistant's button, plain and round (class iconbtn). */
-export function iconButton(o: IconButtonOptions): TemplateResult {
-  return html`<ha-button
-    class="iconbtn ${o.class ?? ""}"
-    appearance="plain"
-    variant="neutral"
-    title=${o.label}
-    ?disabled=${!!o.disabled}
-    @click=${o.onClick}
-    ><wa-icon .path=${o.path} label=${o.label}></wa-icon
-  ></ha-button>`;
 }
 
 /** The small round spinner. */
@@ -281,23 +258,14 @@ export const baseStyles = [
       --ha-button-height: 30px;
       --wa-form-control-padding-inline: 12px;
     }
-    /* Icon buttons (iconButton()): round, the size of Home Assistant's icon buttons. */
+    /* Icon buttons (<ha-icon-button class="iconbtn">): round; --icon-button-size and --icon-size
+       set their size and their icon's (36px and 24px). */
     .iconbtn {
-      --ha-button-height: var(--icon-button-size, 36px);
+      --ha-icon-button-size: var(--icon-button-size, 36px);
+      --ha-icon-button-padding-inline: 0;
+      --mdc-icon-size: var(--icon-size, 24px);
       flex: none;
       color: var(--primary-text-color);
-    }
-    .iconbtn::part(base) {
-      width: var(--icon-button-size, 36px);
-      padding: 0;
-      border-radius: 50%;
-      color: inherit;
-    }
-    .iconbtn::part(label) {
-      display: flex;
-    }
-    .iconbtn > * {
-      font-size: var(--icon-size, 24px);
     }
     .iconbtn[disabled] {
       color: var(--disabled-text-color);

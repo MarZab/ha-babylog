@@ -27,21 +27,20 @@ type Hook = Callable[[HomeAssistant], Awaitable[None]]
 def hold_writes_during_backup(
     domain: str, access: Callable[[ConfigEntry], DatabaseAccess]
 ) -> tuple[Hook, Hook]:
-    """async_pre_backup and async_post_backup for every loaded entry's database."""
-
-    def loaded(hass: HomeAssistant) -> list[DatabaseAccess]:
-        return [
-            access(entry)
-            for entry in hass.config_entries.async_entries(domain)
-            if entry.state is ConfigEntryState.LOADED
-        ]
+    """async_pre_backup and async_post_backup for every loaded entry's database. The post hook
+    releases exactly the databases the pre hook held, whatever their entry's state by then (one
+    being unloaded is released too, so its close does not wait for ever)."""
+    held: list[DatabaseAccess] = []
 
     async def async_pre_backup(hass: HomeAssistant) -> None:
-        for db in loaded(hass):
-            await db.hold_writes()
+        for entry in hass.config_entries.async_entries(domain):
+            if entry.state is ConfigEntryState.LOADED:
+                db = access(entry)
+                if await db.hold_writes():
+                    held.append(db)
 
     async def async_post_backup(hass: HomeAssistant) -> None:
-        for db in loaded(hass):
-            db.release_writes()
+        while held:
+            held.pop().release_writes()
 
     return async_pre_backup, async_post_backup

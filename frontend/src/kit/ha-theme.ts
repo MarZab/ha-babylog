@@ -1093,6 +1093,14 @@ export const HA_THEME_DARK: Record<string, string> = {
   "--ha-color-form-background-disabled": "var(--ha-color-neutral-20)",
 };
 
+/** Whether the page has a usable value for a variable. Home Assistant 2026.12's dark mode sets
+ * --wa-form-control-padding-inline to run-on text ("var(--ha-space-3)@layer wa-utilities{...")
+ * that no browser can use, so a value with { } or @ counts as missing. */
+export function pageHas(page: CSSStyleDeclaration, name: string): boolean {
+  const value = page.getPropertyValue(name).trim();
+  return value !== "" && !/[{}@]/.test(value);
+}
+
 /** The parent the panel inherits its variables from (across a shadow root). */
 function parentOf(host: HTMLElement): Element {
   return host.parentElement ?? ((host.getRootNode() as ShadowRoot).host as Element | undefined) ??
@@ -1107,7 +1115,7 @@ export function fillTheme(host: HTMLElement, dark: boolean, previous?: Set<strin
   const values = dark ? { ...HA_THEME_LIGHT, ...HA_THEME_DARK } : HA_THEME_LIGHT;
   const set = new Set<string>();
   for (const [name, value] of Object.entries(values)) {
-    if (page.getPropertyValue(name).trim()) continue;
+    if (pageHas(page, name)) continue;
     host.style.setProperty(name, value);
     set.add(name);
   }

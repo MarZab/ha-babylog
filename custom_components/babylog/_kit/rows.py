@@ -193,6 +193,18 @@ class Table:
         rest = ", ".join(f"{f} = excluded.{f}" for f in self.fields if f not in kept)
         return f"{self.insert()} ON CONFLICT ({', '.join(key)}) DO UPDATE SET {rest}"
 
+    def update(self, conn: sqlite3.Connection, values: Mapping[str, Any], where: Q) -> int:
+        """Sets these columns, stored as the columns store them, in the rows `where` matches
+        (ALL for every row); the number of rows changed."""
+        by_name = {c.name: c for c in self.columns}
+        unknown = sorted(set(values) - set(by_name))
+        if unknown or not values:
+            raise ValueError(f"{self.name}: no columns to update, or unknown ones: {unknown}")
+        sets = ", ".join(f"{name} = ?" for name in values)
+        params = (*(by_name[name].store(v) for name, v in values.items()), *where.params)
+        sql = f"UPDATE {self.name} SET {sets} WHERE {where.sql}"
+        return conn.execute(sql, params).rowcount
+
     def select(
         self,
         conn: sqlite3.Connection,
