@@ -6,10 +6,16 @@ All notable changes to Junior Baby Log are listed here. Versions follow [Semanti
 
 - **Sync only over your own network or a VPN**: the pairing link is always your instance's own
   URL; Junior Baby Log no longer makes a Nabu Casa cloud link.
+  A phone already paired over a cloud link: **Configure → Reset pairing**, then pair it again
+  (set your instance's URL under Settings → System → Network first).
+- The panel is built on Home Assistant's own buttons, switches and fields, so it looks and
+  behaves like the rest of Home Assistant (theme, dark mode, focus and hover); each tab loads
+  when it is first opened.
+- **Diagnostics** show the database (file, size, schema version), the number of babies and the
+  last sync; baby names are hidden, and so are entity states other than unavailable or unknown
+  (they are the log itself).
 - Deleting the integration keeps the baby log database and photos in `/config/babylog/` (the log
   says where) and removes only its caches.
-- The panel uses the kit's Home Assistant icon buttons and field helpers (hovering an icon
-  button shows Home Assistant's highlight).
 
 ## 0.4.1
 
