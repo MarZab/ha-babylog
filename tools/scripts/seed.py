@@ -69,7 +69,8 @@ def generate(days: int) -> list[dict]:
             }
         )
 
-    for d in range(days, -1, -1):
+    # through tomorrow: tonight's sleep is the next day's night (add() drops what starts after now)
+    for d in range(days, -2, -1):
         day = today - timedelta(days=d)
         age = days - d  # the baby gets a little older through the range
         # Night: bedtime ~19:30 until ~06:45 with 2-3 wake-ups for a feed.
