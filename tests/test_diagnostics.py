@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -54,7 +55,8 @@ async def test_diagnostics_hold_no_names_and_no_log(
         assert "ana" not in text.replace("**redacted**", "")
         assert "novak" not in text
         assert "grandma" not in text
-        assert "120" not in text
+        # the amount as a value, not digits inside a timestamp or an id
+        assert not re.search(r"\b120\b", text)
         for item in download.get("entities", []) + [
             e for d in download.get("devices", [download]) for e in d["entities"]
         ]:
