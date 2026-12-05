@@ -508,9 +508,14 @@ def run(client: Client, restart: bool, restore: bool = False) -> None:
         not any(e.get("comment") == "hiccups" for e in st["events"]),
         st["events"],
     )
+    # a record over midnight is a segment on each day: count it once
+    ends = {(x["day"], x["type"]) for x in st["segments"] if x["end"] == 1440}
+    started = [
+        x for x in st["segments"] if not (x["start"] == 0 and (x["day"] - 1, x["type"]) in ends)
+    ]
     check(
         "stats segments",
-        sorted(x["type"] for x in st["segments"]) == ["bottle", "left", "right", "sleep"],
+        sorted(x["type"] for x in started) == ["bottle", "left", "right", "sleep"],
         st["segments"],
     )
     check("stats default baby", client.call("stats", {"days": 1})["baby"]["id"] in (BABY_A, BABY_B))
