@@ -388,6 +388,50 @@ def _since(eps: list[Episode], now: datetime, days: int) -> list[Episode]:
     return [e for e in eps if e.start >= cutoff]
 
 
+def _feed_interval_band(feeds: list[Episode], now: datetime, pattern: NightPattern) -> Band | None:
+    """The next feed from the recent interval between feeds of the same (day or
+    night) kind as the last one."""
+    last_feed = feeds[-1]
+    recent = _since(feeds, now, FEED_DAYS)
+    night = pattern.is_night(last_feed.start)
+    intervals = [
+        g
+        for a, b in itertools.pairwise(recent)
+        if pattern.is_night(a.start) == night
+        and 0 < (g := _min(b.start - a.start)) <= MAX_FEED_GAP_MIN
+    ]
+    if q := quantiles(intervals):
+        label = "night" if night else "day"
+        return Band.after(
+            last_feed.start, q, f"{label} feed interval, last {FEED_DAYS} days (n={len(intervals)})"
+        )
+    return None
+
+
+def _night_start(sleeps: list[Episode], active: Episode, pattern: NightPattern) -> datetime:
+    """Tonight's bedtime: walk back from the current sleep through night sleeps
+    joined by short (in-night) gaps, so a waking mid-night still anchors on when
+    the night began."""
+    start = active.start
+    for s in reversed([x for x in sleeps if x.end is not None and x.end <= active.start]):
+        if _min(start - s.end) >= NIGHT_CONTINUE_GAP or not pattern.is_night(s.start, early=True):
+            break
+        start = s.start
+    return start
+
+
+def _blend_morning(clock: Band, from_bed: Band, nights: int) -> Band:
+    """Centre the morning wake on the mean of the clock-time stat and tonight's
+    bedtime + usual night length, and widen the window to cover both."""
+    likely = clock.likely + (from_bed.likely - clock.likely) / 2
+    return Band(
+        min(clock.earliest, from_bed.likely, likely),
+        likely,
+        max(clock.latest, from_bed.likely, likely),
+        f"morning wake, bedtime + usual night length, last {nights} nights",
+    )
+
+
 def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
     """`records`: one baby's live records as of `now` (active sessions have no end)."""
     horizon = now - timedelta(days=HISTORY_DAYS)
@@ -416,17 +460,24 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
     kind: str | None = None
     waking_chance: float | None = None
 
-    def morning_band(start: datetime) -> Band | None:
+    length_q = _q([_min(n.wake - n.bed) for n in pattern.nights])
+
+    def morning_band(bed_start: datetime) -> Band | None:
         if not pattern.wake:
             return None
-        local = start.astimezone(tz)
+        local = bed_start.astimezone(tz)
         day = local.date() if local.hour < 12 else local.date() + timedelta(days=1)
-        return Band.time_of_day(
-            pattern, day, pattern.wake, f"morning wake, last {len(pattern.nights)} nights"
-        )
+        nights = len(pattern.nights)
+        clock = Band.time_of_day(pattern, day, pattern.wake, f"morning wake, last {nights} nights")
+        if length_q is None:
+            return clock
+        # Blend the usual wake time with tonight's bedtime + the usual night length,
+        # so an unusually late or early night shifts the estimate off the clock stat.
+        return _blend_morning(clock, Band.after(bed_start, length_q, ""), nights)
 
     if active is not None:
         if pattern.is_night(active.start, early=True):
+            bed_start = _night_start(sleeps, active, pattern)
             first = _first_stretch(recent_sleeps, active, pattern)
             waking_chance = _waking_chance(pattern, active.start, first)
             chance = (
@@ -435,7 +486,7 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
                 else ""
             )
             kind = "night"
-            morning = morning_band(active.start)
+            morning = morning_band(bed_start)
             dist = _q(first_stretch if first else later_stretch) or _q(
                 first_stretch + later_stretch
             )
@@ -498,26 +549,23 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
 
     feed_band: Band | None = None
     if feeds:
-        last_feed = feeds[-1]
+        interval = _feed_interval_band(feeds, now, pattern)
         if active is not None and kind in ("night", "morning") and sleep_band is not None:
-            # At night the baby is fed on waking.
-            feed_band = replace(sleep_band, basis=f"on waking ({sleep_band.basis})")
+            # At night the baby is fed on waking — but many parents log the night
+            # bottle without recording the waking (the sleep stays unbroken), so the
+            # sleep model never sees a night waking and would pin the feed to the
+            # morning. When the last feed was itself a night feed, its interval knows
+            # when the next night bottle is due; take whichever feed comes first. A
+            # day interval (projected from the evening feed into sleep) is spurious.
+            on_waking = replace(sleep_band, basis=f"on waking ({sleep_band.basis})")
+            night_feed = interval if interval and pattern.is_night(feeds[-1].start) else None
+            feed_band = min(
+                (b for b in (on_waking, night_feed) if b is not None),
+                key=lambda b: b.likely,
+                default=None,
+            )
         else:
-            recent = _since(feeds, now, FEED_DAYS)
-            night = pattern.is_night(last_feed.start)
-            intervals = [
-                g
-                for a, b in itertools.pairwise(recent)
-                if pattern.is_night(a.start) == night
-                and 0 < (g := _min(b.start - a.start)) <= MAX_FEED_GAP_MIN
-            ]
-            if q := quantiles(intervals):
-                label = "night" if night else "day"
-                feed_band = Band.after(
-                    last_feed.start,
-                    q,
-                    f"{label} feed interval, last {FEED_DAYS} days (n={len(intervals)})",
-                )
+            feed_band = interval
 
     return Prediction(
         asleep=active is not None,

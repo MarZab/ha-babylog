@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from custom_components.babylog.predict import as_of, predict
+from custom_components.babylog.predict import as_of, forecast, predict
 from custom_components.babylog.record import Record
 
 DAY0 = datetime(2026, 11, 1, tzinfo=UTC)
@@ -198,3 +198,71 @@ def test_early_bedtime_is_the_night_not_a_nap() -> None:
     p = predict(sleep_through(now, bedtime=bedtime), now, UTC)
     assert p.asleep
     assert p.sleep_kind == "morning"
+
+
+# MARK: night feeds without a recorded waking
+
+
+def night_bottle_history(until: datetime) -> list[Record]:
+    """16 nights of ONE continuous sleep 19:30 -> 06:30 (the waking is never
+    logged), with bottles at 23:00 and 03:00 overlapping it; day feeds and naps
+    as usual. Tonight: asleep since 19:30, the 23:00 bottle already taken."""
+    out: list[Record] = []
+    for d in range(17):
+        day = DAY0 + timedelta(days=d)
+        h = lambda hr, mi=0, base=day: base + timedelta(hours=hr, minutes=mi)  # noqa: E731
+        out += [rec(len(out), "sleep", h(9), h(10)), rec(len(out), "sleep", h(13), h(14, 30))]
+        for hour in (6, 9, 12, 15, 18):
+            out.append(rec(len(out), "feeding", h(hour), h(hour, 20), right_breast=True))
+        if d == 16:
+            out.append(rec(len(out), "sleep", h(19, 30), None))  # tonight, still going
+            out.append(rec(len(out), "bottle", h(23), h(23, 15), amount_ml=120))
+        else:
+            out.append(rec(len(out), "sleep", h(19, 30), h(24 + 6, 30)))
+            out += [
+                rec(len(out), "bottle", h(23), h(23, 15), amount_ml=120),
+                rec(len(out), "bottle", h(24 + 3), h(24 + 3, 15), amount_ml=120),
+            ]
+    return as_of(out, until)
+
+
+def test_night_bottle_predicted_without_a_recorded_waking() -> None:
+    """Asleep at 01:30 after the 23:00 bottle: the next feed is the ~03:00 bottle
+    from the recorded night interval, not pinned to the 06:30 morning wake."""
+    now = DAY0 + timedelta(days=17, hours=1, minutes=30)
+    recs = night_bottle_history(now)
+    p = predict(recs, now, UTC)
+    assert p.asleep
+    assert p.feed is not None
+    assert "night feed interval" in p.feed.basis  # from the bottles, not "on waking"
+    # a night feed (well before the 06:30 morning), bracketing the real ~03:00 bottle
+    assert (
+        DAY0 + timedelta(days=17, hours=1)
+        <= p.feed.likely
+        <= DAY0 + timedelta(days=17, hours=4, minutes=30)
+    )
+    assert p.feed.contains(DAY0 + timedelta(days=17, hours=3))
+    # and the forecast surfaces it (a feed estimate before the morning wake).
+    fc = forecast(recs, now, UTC)
+    morning = next((e for e in fc["events"] if e["type"] == "wake"), None)
+    feeds_before = [
+        e
+        for e in fc["events"]
+        if e["type"] == "feed"
+        and (
+            morning is None
+            or datetime.fromisoformat(e["likely"]) < datetime.fromisoformat(morning["likely"])
+        )
+    ]
+    assert feeds_before, "forecast shows no night feed before morning"
+
+
+def test_morning_wake_shifts_with_bedtime() -> None:
+    """The morning estimate follows tonight's bedtime, not a fixed clock time."""
+    early_now = last_bed((18, 30)) + timedelta(minutes=1)
+    late_now = last_bed((21, 0)) + timedelta(minutes=1)
+    early = predict(sleep_through(early_now, bedtime=(18, 30)), early_now, UTC)
+    late = predict(sleep_through(late_now, bedtime=(21, 0)), late_now, UTC)
+    assert early.sleep_kind == late.sleep_kind == "morning"
+    assert "bedtime + usual night length" in late.sleep.basis
+    assert late.sleep.likely > early.sleep.likely  # later night -> later morning
