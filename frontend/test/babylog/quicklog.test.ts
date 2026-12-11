@@ -153,32 +153,6 @@ describe("junior-quicklog buttons", () => {
     expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "S", end: null });
   });
 
-  it("each today tile leads with how long ago the last one was", async () => {
-    const el = await ql([
-      entry({ id: "f", kind: "bottle", end: "2026-12-02T14:35:00+00:00" }), // 25 min ago
-      entry({ id: "s", kind: "sleep", end: "2026-12-02T14:20:00+00:00" }), // 40 min ago
-      entry({ id: "d", kind: "diaper", wet: true, at: "2026-12-02T13:40:00+00:00" }), // 1h 20m ago
-    ]);
-    expect($$(el, ".qstat .big b").map(text)).toEqual(["25m", "40m", "1h 20m"]);
-    expect($$(el, ".qstat .big .u").map(text)).toEqual(["ago", "ago", "ago"]);
-  });
-
-  it("the next line says what is coming: feed/sleep from the forecast, diaper from its interval", async () => {
-    const ev = (type: "feed" | "sleep" | "wake", likely: string) => ({ type, likely, earliest: likely, latest: likely });
-    ctx = fakeCtx({});
-    const d = day(
-      [
-        entry({ id: "d1", kind: "diaper", wet: true, at: "2026-12-02T14:20:00+00:00" }),
-        entry({ id: "d2", kind: "diaper", wet: true, at: "2026-12-02T13:20:00+00:00" }),
-        entry({ id: "d3", kind: "diaper", wet: true, at: "2026-12-02T12:20:00+00:00" }),
-      ],
-      { forecast: { start: "2026-12-02T11:00:00+00:00", end: "2026-12-03T03:00:00+00:00", events: [ev("feed", "2026-12-02T15:40:00+00:00"), ev("sleep", "2026-12-02T16:30:00+00:00")] } },
-    );
-    const el = await mount<JuniorQuicklog>("junior-quicklog", { ctx, day: d });
-    await settle(el);
-    expect($$(el, ".qstat .n").map(text)).toEqual(["hungry in ~40m", "sleeps in ~1h 30m", "diaper in ~20m"]);
-  });
-
   it("stops a running feed through the amount sheet (most-common preselected)", async () => {
     const amounts = { "babylog/entries": () => ({ entries: [entry({ amount_ml: 120 }), entry({ amount_ml: 120 }), entry({ amount_ml: 150 })] }) };
     const el = await ql([entry({ id: "F", kind: "bottle", end: null })], amounts);

@@ -13,11 +13,11 @@ import { css, html, nothing, svg, type SVGTemplateResult, type TemplateResult } 
 
 import { addDays, addMonths, clock, diffDays, weekday } from "../kit/dates.js";
 import "../kit/ha/button.js";
-import { baseStyles, C, day, dayOfMonth, errMsg, hm, JuniorTab, pad, spinner, tile, timeOf, today } from "./common.js";
+import { baseStyles, C, day, dayOfMonth, errMsg, hm, JuniorTab, pad, spinner, timeOf, today } from "./common.js";
 import "./journal.js";
 import type { JuniorJournal } from "./journal.js";
 import "./quicklog.js";
-import { nextDiaperAt, toNext } from "./quicklog.js";
+import "./stats.js";
 import type { DayData } from "./types.js";
 
 const SLEEP_LABEL: Record<string, string> = { nap: "Nap", bedtime: "Bedtime", back_to_sleep: "Back to sleep", night: "Night", morning: "Up for the day" };
@@ -196,13 +196,15 @@ export class DayTab extends JuniorTab {
       j.entries = d.entries;
       this._drawnWidth = this._chartWidth();
       body = html`<div class="layout${d.today ? " today" : ""}">
-        <div class="side">${this._tiles(d)}</div>
+        <div class="side"><junior-stats .day=${d}></junior-stats></div>
         <div class="main">
           <div class="card">
             <div class="head"><h2>${d.today ? "Today" : "Timeline"}</h2>${legendHtml(d.today)}</div>
             ${timeline(d, lang, this._drawnWidth)}
           </div>
-          <junior-quicklog class="quicklog${d.today ? " today" : ""}" .ctx=${this.ctx} .day=${d} @journal-changed=${() => this.load()}></junior-quicklog>
+          ${d.today
+            ? html`<junior-quicklog class="quicklog" .ctx=${this.ctx} .day=${d} @journal-changed=${() => this.load()}></junior-quicklog>`
+            : nothing}
           <div class="card journal"><div class="head"><h2>Journal</h2></div>${j}</div>
         </div>
       </div>`;
@@ -215,35 +217,6 @@ export class DayTab extends JuniorTab {
     const host = this.getBoundingClientRect().width || 1000;
     const main = host > 870 ? host * 0.75 - 16 : host; // the left 3/4 next to the tiles, or full width
     return Math.round(Math.min(Math.max(main - 34, 320), 1000));
-  }
-
-  _tiles(d: DayData): TemplateResult {
-    const s = d.summary, st = d.day;
-    // The next events from the forecast: like the prediction, but never before now. The sub-line
-    // says how long until each, in the same words as the mobile Quick log tiles.
-    const events = d.forecast?.events ?? [];
-    const nextFeed = events.find((e) => e.type === "feed");
-    const nextSleep = events.find((e) => e.type !== "feed");
-    const nowMs = Date.now();
-    const next = (text: string) => (d.today ? html`<div class="next">${text}</div>` : nothing);
-    const phr = (lead: string, due: string, target: number | null): string => {
-      const n = toNext(target, nowMs);
-      return n === "–" ? "–" : n === "due" ? due : `${lead} ${n}`;
-    };
-    const feedNext = phr("hungry in", "hungry now", nextFeed ? new Date(nextFeed.likely).getTime() : null);
-    const sleepNext = !nextSleep
-      ? "–"
-      : nextSleep.type === "wake"
-        ? phr("wakes up in", "waking up", new Date(nextSleep.likely).getTime())
-        : phr("sleeps in", "ready to sleep", new Date(nextSleep.likely).getTime());
-    const feeds = `${s.feeds} feed${s.feeds === 1 ? "" : "s"}${s.bottles ? ` · ${s.bottles} bottle${s.bottles === 1 ? "" : "s"}` : ""}`;
-    // The forecast has no diaper event, so estimate the next change from today's interval.
-    const diaperEta = nextDiaperAt(d.entries.filter((e) => e.kind === "diaper").map((e) => new Date(e.at).getTime()));
-    const diaperNext = phr("diaper in", "diaper due", diaperEta);
-    return html`
-      <div class="tilewrap${d.today ? " with-next" : ""}">${tile("Milk", `${s.milk_ml} mL`, feeds, C.bottle, s.milk_pct)}${next(feedNext)}</div>
-      <div class="tilewrap${d.today ? " with-next" : ""}">${tile("Sleep", hm(st.sleep_min), `night ${hm(st.night_sleep_min)} · naps ${hm(st.day_sleep_min)}`, C.sleep, s.sleep_pct)}${next(sleepNext)}</div>
-      <div class="tilewrap${d.today ? " with-next" : ""}">${tile("Diapers", `${st.diapers}`, `${st.wet} wet · ${st.poopy} poopy`, C.wet)}${next(diaperNext)}</div>`;
   }
 
   static styles = [
@@ -439,29 +412,13 @@ export class DayTab extends JuniorTab {
         min-width: 0;
         order: 1;
       }
+      /* The side column holds the stat tiles (every day); Quick log's buttons sit in the main
+         column, above the Journal (on mobile they move up, see below). */
       .side {
         display: flex;
         flex-direction: column;
         gap: 16px;
         order: 2;
-      }
-      /* Desktop shows the detailed side tiles; Quick log is only the buttons, on today. On a
-         past day it has no buttons and its stats are hidden here, so it would be an empty box. */
-      .quicklog:not(.today) {
-        display: none;
-      }
-      .tilewrap.with-next .tile {
-        border-bottom-left-radius: 0;
-        border-bottom-right-radius: 0;
-      }
-      .tilewrap .next {
-        background: var(--card-background-color);
-        border: 1px solid var(--divider-color);
-        border-top: 0;
-        border-radius: 0 0 var(--ha-card-border-radius, 12px) var(--ha-card-border-radius, 12px);
-        padding: 8px 16px;
-        font-size: 13px;
-        color: var(--secondary-text-color);
       }
       line.midnight {
         stroke: var(--secondary-text-color);
@@ -487,38 +444,15 @@ export class DayTab extends JuniorTab {
         .layout {
           grid-template-columns: 1fr;
         }
-        /* Every day leads with the 3-column stat strip (Quick log); the detailed side tiles,
-           which repeat it, step aside on mobile. On today Quick log also carries its buttons. */
-        .quicklog {
-          display: block;
-          order: -1;
-        }
-        .side {
-          display: none;
-        }
+        /* The stat tiles lead at the top; Quick log's buttons come next, above the timeline. */
         .side {
           order: 0;
-          display: grid;
-          grid-template-columns: repeat(3, minmax(0, 1fr));
-          gap: 10px;
         }
-        .side .tvalue {
-          font-size: 20px;
-        }
-        .side .tile {
-          padding: 10px 12px;
-        }
-        .side .tlabel .pct {
-          display: none;
+        .quicklog {
+          order: -1;
         }
       }
       @media (max-width: 480px) {
-        .side {
-          grid-template-columns: 1fr 1fr;
-        }
-        .side .tilewrap:last-child {
-          grid-column: 1 / -1;
-        }
         .daybar {
           padding: 4px;
           gap: 2px;

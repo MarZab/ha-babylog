@@ -22,7 +22,7 @@ import { css, html, LitElement, nothing, type PropertyValues, type SVGTemplateRe
 
 import "../kit/ha/button.js";
 import { local } from "./journal.js";
-import { baseStyles, C, errMsg, HA, hm, pad } from "./common.js";
+import { baseStyles, errMsg, HA, hm, pad } from "./common.js";
 import type { Ctx, DayData, Entry } from "./types.js";
 
 const SESSION_WINDOW_MS = 2 * 60 * 1000; // "just started": the backdate slider shows under this
@@ -429,82 +429,13 @@ export class JuniorQuicklog extends LitElement {
   render(): TemplateResult | typeof nothing {
     if (!this.ctx || !this.day) return nothing;
     void this._tick; // read, so the ticker redraws the live timers
-    // The stats show on every day (mobile), but Quick log only ever logs today, so the
-    // title and the buttons appear only then (a past day shows the stats alone).
-    const interactive = this.day.today;
     return html`
-      ${interactive ? html`<div class="head"><h2>Quick log</h2></div>` : nothing}
-      ${this._stats()}
-      ${interactive
-        ? html`<div class="grid">${this._feedBtn()}${this._sleepBtn()}${this._diaperBtn("wet")}${this._diaperBtn("poopy")}</div>`
-        : nothing}
+      <div class="head"><h2>Quick log</h2></div>
+      <div class="grid">${this._feedBtn()}${this._sleepBtn()}${this._diaperBtn("wet")}${this._diaperBtn("poopy")}</div>
       ${this._error ? html`<div class="err">${this._error}</div>` : nothing}
       ${this._sheet ? this._sheetHtml(this._sheet) : nothing}
       ${this._toast ? this._toastHtml(this._toast) : nothing}
     `;
-  }
-
-  _stats(): TemplateResult {
-    const d = this.day!;
-    const s = d.summary, st = d.day;
-    const today = d.today;
-    const now = Date.now();
-    const entries = d.entries ?? [];
-    const sinceMin = (iso: string | null | undefined): number | null => (iso == null ? null : Math.max(0, Math.round((now - ms(iso)) / 60000)));
-    // The big line is a prominent number with a small trailing unit, so "1h 20m ago" fits a
-    // narrow 3-up tile without the number itself shrinking.
-    type Big = { num: string; unit?: string };
-    const agoBig = (iso: string | null | undefined): Big => {
-      const min = sinceMin(iso);
-      return min == null ? { num: "–" } : min < 1 ? { num: "just now" } : { num: hm(min), unit: "ago" };
-    };
-    // The muted total line carries the "of usual" % alongside the amount.
-    const pct = (v: number | null): TemplateResult | typeof nothing =>
-      v == null ? nothing : html` · <span class="p" style="color:${v > 100 ? "var(--c-ok)" : "var(--c-under)"}">${v}%</span>`;
-
-    const lastFeed = entries.find((e) => FEED_KINDS.includes(e.kind));
-    const sleepNow = this._runningSleep;
-    const diapers = entries.filter((e) => e.kind === "diaper");
-
-    // Time to the next of each: feed/sleep from the server forecast (feeds are
-    // predicted through the night too), the diaper from today's own interval.
-    const events = d.forecast?.events ?? [];
-    const likelyMs = (e: { likely: string } | undefined): number | null => (e ? ms(e.likely) : null);
-    const feedNext = toNext(likelyMs(events.find((e) => e.type === "feed")), now);
-    const sleepNext = toNext(likelyMs(events.find((e) => e.type !== "feed")), now);
-    const diaperNext = toNext(nextDiaperAt(diapers.map((e) => ms(e.at))), now);
-    // Say what is coming, not just when: "hungry in ~40m", "wakes up in ~2h", …
-    const phrase = (lead: string, due: string, n: string): string => (n === "–" ? "" : n === "due" ? due : `${lead} ${n}`);
-
-    // On today each tile leads with how long ago the last one was, then what is next, then the
-    // running total (small, muted). On a past day there is no "ago" or "next": the total leads.
-    const feedBig: Big = today ? (this._runningFeed ? { num: "feeding", unit: "now" } : agoBig(lastFeed?.end ?? lastFeed?.at)) : { num: `${s.milk_ml} mL` };
-    const feedSub = today ? html`${s.milk_ml} mL${pct(s.milk_pct)}` : `${s.feeds} feed${s.feeds === 1 ? "" : "s"}`;
-    const sleepBig: Big = today
-      ? (sleepNow ? { num: "asleep", unit: hm(sinceMin(sleepNow.at) ?? 0) } : agoBig(entries.find((e) => e.kind === "sleep")?.end))
-      : { num: hm(st.sleep_min) };
-    const sleepSub = today ? html`${hm(st.sleep_min)}${pct(s.sleep_pct)}` : `night ${hm(st.night_sleep_min)} · naps ${hm(st.day_sleep_min)}`;
-    const diaperBig: Big = today ? agoBig(diapers[0]?.at) : { num: String(st.diapers) };
-    const diaperSub = `${st.wet} wet · ${st.poopy} poopy`;
-    const sleepPhrase = sleepNow ? phrase("wakes up in", "waking up", sleepNext) : phrase("sleeps in", "ready to sleep", sleepNext);
-
-    // On today the "next" row is always rendered (empty when there is no estimate) and given a
-    // fixed height, so every tile has the same rows at the same heights and their lines line up.
-    const stat = (k: string, color: string, big: Big, next: string | null, sub: TemplateResult | string, fill: number | null) => html`
-      <div class="qstat">
-        ${fill == null ? nothing : html`<div class="fill" style="height:${Math.min(fill, 100)}%;background:${color}"></div>`}
-        <div class="in">
-          <div class="k"><i style="background:${color}"></i>${k}</div>
-          <div class="big"><b>${big.num}</b>${big.unit ? html`<span class="u">${big.unit}</span>` : nothing}</div>
-          ${next === null ? nothing : html`<div class="n" style="color:${color}">${next}</div>`}
-          <div class="sub">${sub}</div>
-        </div>
-      </div>`;
-    return html`<div class="stats">
-      ${stat("Fed", C.bottle, feedBig, today ? phrase("hungry in", "hungry now", feedNext) : null, feedSub, s.milk_pct)}
-      ${stat("Slept", C.sleep, sleepBig, today ? sleepPhrase : null, sleepSub, s.sleep_pct)}
-      ${stat("Diaper", C.wet, diaperBig, today ? phrase("diaper in", "diaper due", diaperNext) : null, diaperSub, null)}
-    </div>`;
   }
 
   _btn(
@@ -630,12 +561,10 @@ export class JuniorQuicklog extends LitElement {
         --c-ok: #4a9c7e;
         --c-under: #e8895f;
       }
-      /* Desktop: a titled card with just the buttons (the stats live in the Day tab's side tiles). */
+      /* Desktop: a titled card of the four buttons, above the Journal (the stats are their own
+         element in the side column). Phones drop the chrome and lay the buttons 2-up. */
       .head {
         margin-bottom: 10px;
-      }
-      .stats {
-        display: none;
       }
       .grid {
         display: grid;
@@ -756,80 +685,6 @@ export class JuniorQuicklog extends LitElement {
         color: var(--error-color, #db4437);
         font-size: 13px;
         margin-top: 8px;
-      }
-      /* stats tiles (phones) */
-      .qstat {
-        background: var(--card-background-color);
-        border: 1px solid var(--divider-color);
-        border-radius: 12px;
-        padding: 9px 11px;
-        position: relative;
-        overflow: hidden;
-      }
-      .qstat .fill {
-        position: absolute;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        opacity: 0.16;
-      }
-      .qstat .in {
-        position: relative;
-        height: 100%;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-evenly;
-        gap: 4px;
-      }
-      .qstat .k {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 12px;
-        color: var(--secondary-text-color);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .qstat .k i {
-        width: 9px;
-        height: 9px;
-        border-radius: 3px;
-        flex: none;
-      }
-      /* Time ago leads, big (a prominent number with a small unit); "next up" is the prominent,
-         tinted line; the total is small and muted. */
-      .qstat .big {
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .qstat .big b {
-        font-size: 20px;
-        font-weight: 700;
-      }
-      .qstat .big .u {
-        font-size: 11px;
-        color: var(--secondary-text-color);
-        margin-left: 3px;
-      }
-      .qstat .n {
-        font-size: 12.5px;
-        font-weight: 600;
-        line-height: 1.25;
-        /* two lines reserved, so a wrapping phrase and a short one keep the rows aligned */
-        min-height: 2.5em;
-        font-variant-numeric: tabular-nums;
-      }
-      .qstat .sub {
-        font-size: 11px;
-        color: var(--secondary-text-color);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .qstat .p {
-        font-weight: 600;
       }
       /* bottom sheet */
       .scrim {
@@ -999,7 +854,7 @@ export class JuniorQuicklog extends LitElement {
         text-transform: uppercase;
         font-size: 13px;
       }
-      /* Phones: no outer card, the stats show, two columns, no title. */
+      /* Phones: no outer card, two columns of buttons, no title. */
       @media (max-width: 870px) {
         :host {
           background: none;
@@ -1009,13 +864,6 @@ export class JuniorQuicklog extends LitElement {
         }
         .head {
           display: none;
-        }
-        .stats {
-          display: grid;
-          grid-template-columns: 1fr 1fr 1fr;
-          grid-auto-rows: 1fr; /* the three tiles share one row, same height */
-          gap: 8px;
-          margin-bottom: 12px;
         }
         .grid {
           grid-template-columns: 1fr 1fr;
