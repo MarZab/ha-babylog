@@ -66,7 +66,7 @@ describe("junior-day-tab", () => {
     const el = await tab("junior-day-tab", { "babylog/day": () => structuredClone(DAY) });
     expect(callsOf(ctx, "babylog/day")).toEqual([{ baby_id: "b1", date: "2026-12-02" }]);
     expect($$(el, ".tile .tvalue").map(text)).toEqual(["270 mL", "5h 40m", "2"]);
-    expect($$(el, ".next").map(text)).toEqual(["Next feed ~04:00 PM", "Next sleep –", "Next diaper –"]);
+    expect($$(el, ".next").map(text)).toEqual(["hungry in ~1h 00m", "–", "–"]);
     expect(text($(el, ".dtext b"))).toBe("Today · Wednesday");
     expect($(el, "svg.chart .now")).not.toBeNull();
     expect($$(el, "svg.chart g.seg title").map(text)).toEqual(["Sleep 00:00–05:40 (5h 40m)", "Breast 06:40–07:00 (20m)"]);

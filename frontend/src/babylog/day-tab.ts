@@ -17,7 +17,7 @@ import { baseStyles, C, day, dayOfMonth, errMsg, hm, JuniorTab, pad, spinner, ti
 import "./journal.js";
 import type { JuniorJournal } from "./journal.js";
 import "./quicklog.js";
-import { nextDiaperAt } from "./quicklog.js";
+import { nextDiaperAt, toNext } from "./quicklog.js";
 import type { DayData } from "./types.js";
 
 const SLEEP_LABEL: Record<string, string> = { nap: "Nap", bedtime: "Bedtime", back_to_sleep: "Back to sleep", night: "Night", morning: "Up for the day" };
@@ -218,24 +218,30 @@ export class DayTab extends JuniorTab {
   }
 
   _tiles(d: DayData): TemplateResult {
-    const s = d.summary, st = d.day, lang = this.ctx!.lang;
-    // The next events from the forecast: like the prediction, but never before now.
+    const s = d.summary, st = d.day;
+    // The next events from the forecast: like the prediction, but never before now. The sub-line
+    // says how long until each, in the same words as the mobile Quick log tiles.
     const events = d.forecast?.events ?? [];
     const nextFeed = events.find((e) => e.type === "feed");
     const nextSleep = events.find((e) => e.type !== "feed");
-    const at = (e: { likely: string } | undefined) => (e ? `~${timeOf(e.likely, lang)}` : "–");
+    const nowMs = Date.now();
     const next = (text: string) => (d.today ? html`<div class="next">${text}</div>` : nothing);
+    const phr = (lead: string, due: string, target: number | null): string => {
+      const n = toNext(target, nowMs);
+      return n === "–" ? "–" : n === "due" ? due : `${lead} ${n}`;
+    };
+    const feedNext = phr("hungry in", "hungry now", nextFeed ? new Date(nextFeed.likely).getTime() : null);
     const sleepNext = !nextSleep
-      ? "Next sleep –"
+      ? "–"
       : nextSleep.type === "wake"
-        ? `${nextSleep.kind === "morning" ? "Up for the day" : "Wakes"} ${at(nextSleep)}`
-        : `${SLEEP_LABEL[nextSleep.kind ?? ""] ?? "Sleep"} ${at(nextSleep)}`;
+        ? phr("wakes up in", "waking up", new Date(nextSleep.likely).getTime())
+        : phr("sleeps in", "ready to sleep", new Date(nextSleep.likely).getTime());
     const feeds = `${s.feeds} feed${s.feeds === 1 ? "" : "s"}${s.bottles ? ` · ${s.bottles} bottle${s.bottles === 1 ? "" : "s"}` : ""}`;
     // The forecast has no diaper event, so estimate the next change from today's interval.
     const diaperEta = nextDiaperAt(d.entries.filter((e) => e.kind === "diaper").map((e) => new Date(e.at).getTime()));
-    const diaperNext = diaperEta == null ? "Next diaper –" : `Next diaper ~${timeOf(new Date(diaperEta).toISOString(), lang)}`;
+    const diaperNext = phr("diaper in", "diaper due", diaperEta);
     return html`
-      <div class="tilewrap${d.today ? " with-next" : ""}">${tile("Milk", `${s.milk_ml} mL`, feeds, C.bottle, s.milk_pct)}${next(`Next feed ${at(nextFeed)}`)}</div>
+      <div class="tilewrap${d.today ? " with-next" : ""}">${tile("Milk", `${s.milk_ml} mL`, feeds, C.bottle, s.milk_pct)}${next(feedNext)}</div>
       <div class="tilewrap${d.today ? " with-next" : ""}">${tile("Sleep", hm(st.sleep_min), `night ${hm(st.night_sleep_min)} · naps ${hm(st.day_sleep_min)}`, C.sleep, s.sleep_pct)}${next(sleepNext)}</div>
       <div class="tilewrap${d.today ? " with-next" : ""}">${tile("Diapers", `${st.diapers}`, `${st.wet} wet · ${st.poopy} poopy`, C.wet)}${next(diaperNext)}</div>`;
   }
