@@ -3,8 +3,8 @@
 // Right quarter: Milk, Sleep and Diapers tiles (% of a usual day over the last 14 days; on today
 // also the next predicted feed and sleep). Left: the day's timeline from midnight, one row for
 // sleep and one for feeds, with what was logged and, on today, the predictions after now (to
-// now + 16 h); below it the day's log: every entry (notes and photos; feeds, sleeps, diapers
-// folded) with an add box on top, editing and deleting (<junior-journal>, as on the Journal tab).
+// now + 16 h); below it the day's log: every entry of the day (notes, photos, feeds, sleeps,
+// diapers) with an add box on top, editing and deleting (<junior-journal>, as on the Journal tab).
 // On top the day bar: previous / next, the date (opens a month picker), the week around the day
 // and Today. Data: babylog/day; writes through <junior-journal>.
 
@@ -16,6 +16,7 @@ import "../kit/ha/button.js";
 import { baseStyles, C, day, dayOfMonth, errMsg, hm, JuniorTab, pad, spinner, tile, timeOf, today } from "./common.js";
 import "./journal.js";
 import type { JuniorJournal } from "./journal.js";
+import "./quicklog.js";
 import type { DayData } from "./types.js";
 
 const SLEEP_LABEL: Record<string, string> = { nap: "Nap", bedtime: "Bedtime", back_to_sleep: "Back to sleep", night: "Night", morning: "Up for the day" };
@@ -188,18 +189,21 @@ export class DayTab extends JuniorTab {
       const j = this._journalEl;
       j.ctx = this.ctx;
       j.options = {
-        day: d.date, add: true, groups: false, link: false, fold: ["comment", "photo"],
-        empty: "Nothing logged on this day yet.", emptyFolded: "No notes or photos on this day yet.",
+        day: d.date, add: true, groups: false, link: false,
+        empty: "Nothing logged on this day yet.",
       };
       j.entries = d.entries;
       this._drawnWidth = this._chartWidth();
-      body = html`<div class="layout">
+      body = html`<div class="layout${d.today ? " today" : ""}">
         <div class="side">${this._tiles(d)}</div>
         <div class="main">
           <div class="card">
             <div class="head"><h2>${d.today ? "Today" : "Timeline"}</h2>${legendHtml(d.today)}</div>
             ${timeline(d, lang, this._drawnWidth)}
           </div>
+          ${d.today
+            ? html`<junior-quicklog class="quicklog" .ctx=${this.ctx} .day=${d} @journal-changed=${() => this.load()}></junior-quicklog>`
+            : nothing}
           <div class="card journal"><div class="head"><h2>Journal</h2></div>${j}</div>
         </div>
       </div>`;
@@ -469,6 +473,14 @@ export class DayTab extends JuniorTab {
       @media (max-width: 870px) {
         .layout {
           grid-template-columns: 1fr;
+        }
+        /* On today the Quick log carries its own light stats and leads, so the detailed
+           side tiles step aside; on other days they stay (there is no Quick log). */
+        .layout.today .quicklog {
+          order: -1;
+        }
+        .layout.today .side {
+          display: none;
         }
         .side {
           order: 0;
