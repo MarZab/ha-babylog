@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTimeZone } from "../../src/babylog/common.js";
 import "../../src/babylog/quicklog.js";
 import {
-  diaperMode, justStarted, liveDur, type JuniorQuicklog, mode, recentDiaper, running, topValues,
+  diaperMode, justStarted, justStopped, liveDur, type JuniorQuicklog, mode, recentDiaper, running, topValues,
 } from "../../src/babylog/quicklog.js";
+
+const FEED = ["bottle", "feeding"];
 import type { DayData, Entry } from "../../src/babylog/types.js";
 import { mount, settle } from "../kit/fake-hass.js";
 import { $, $$, callsOf, fakeCtx, text, type TestCtx } from "./ctx.js";
@@ -45,6 +47,14 @@ describe("quick-log helpers", () => {
   it("knows a session started under two minutes ago", () => {
     expect(justStarted(entry({ at: "2026-12-02T14:59:00+00:00" }), NOW.getTime())).toBe(true);
     expect(justStarted(entry({ at: "2026-12-02T14:57:00+00:00" }), NOW.getTime())).toBe(false);
+  });
+
+  it("finds a session stopped within the last minute (to continue)", () => {
+    const fresh = entry({ id: "s", kind: "bottle", end: "2026-12-02T14:59:40+00:00" }); // 20 s ago
+    const old = entry({ id: "o", kind: "bottle", end: "2026-12-02T14:50:00+00:00" }); // 10 min ago
+    expect(justStopped([fresh], FEED, NOW.getTime())?.id).toBe("s");
+    expect(justStopped([old], FEED, NOW.getTime())).toBeNull();
+    expect(justStopped([entry({ kind: "bottle", end: null })], FEED, NOW.getTime())).toBeNull(); // still running
   });
 
   it("decides what a nappy tap does", () => {
@@ -108,6 +118,35 @@ describe("junior-quicklog buttons", () => {
     $<HTMLButtonElement>(el, ".ql.wet")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/add").at(-1)).toEqual({ baby_id: "b1", kind: "diaper", wet: true, pooped: false });
+  });
+
+  it("continues a feed / sleep stopped in the last minute instead of starting a new one", async () => {
+    const el = await ql([
+      entry({ id: "F", kind: "bottle", end: "2026-12-02T14:59:40+00:00" }), // stopped 20 s ago
+      entry({ id: "S", kind: "sleep", end: "2026-12-02T14:59:30+00:00" }),
+    ]);
+    expect(labels(el)[0]).toBe("Start feeding"); // nothing running — a plain Start label
+
+    $<HTMLButtonElement>(el, ".ql.feed")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "F", end: null });
+    expect(callsOf(ctx, "babylog/entry/add")).toEqual([]); // no new entry
+
+    $<HTMLButtonElement>(el, ".ql.sleep")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "S", end: null });
+  });
+
+  it("stats always say how long ago, and the tiles hold one value line each", async () => {
+    const el = await ql([
+      entry({ id: "f", kind: "bottle", end: "2026-12-02T14:35:00+00:00" }), // 25 min ago
+      entry({ id: "s", kind: "sleep", end: "2026-12-02T14:20:00+00:00" }), // 40 min ago
+      entry({ id: "d", kind: "diaper", wet: true, at: "2026-12-02T13:40:00+00:00" }), // 1h 20m ago
+    ]);
+    const subs = $$(el, ".qstat .s").map(text);
+    expect(subs[0]).toContain("25m ago");
+    expect(subs[1]).toContain("40m ago");
+    expect(subs[2]).toContain("1h 20m ago");
   });
 
   it("stops a running feed through the amount sheet (most-common preselected)", async () => {

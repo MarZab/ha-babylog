@@ -26,6 +26,7 @@ import { baseStyles, C, errMsg, HA, hm, pad } from "./common.js";
 import type { Ctx, DayData, Entry } from "./types.js";
 
 const SESSION_WINDOW_MS = 2 * 60 * 1000; // "just started": the backdate slider shows under this
+const CONTINUE_WINDOW_MS = 60 * 1000; // start within this of stopping a feed/sleep continues it
 const DIAPER_WINDOW_MS = 10 * 60 * 1000; // a nappy this recent is the one Clear/Add act on
 const DEFAULT_AMOUNT = 120; // when there is no history yet
 const AMOUNT_STEP = 10;
@@ -50,6 +51,11 @@ export function recentDiaper(entries: Entry[] | undefined, now: number, window =
 
 /** Whether a running session was started less than `window` ms ago. */
 export const justStarted = (entry: Entry, now: number, window = SESSION_WINDOW_MS): boolean => now - ms(entry.at) < window;
+
+/** The newest entry of these kinds that ended within `window` ms — the one a Start would continue. */
+export function justStopped(entries: Entry[] | undefined, kinds: string[], now: number, window = CONTINUE_WINDOW_MS): Entry | null {
+  return entries?.find((e) => kinds.includes(e.kind) && e.end != null && now - ms(e.end) >= 0 && now - ms(e.end) <= window) ?? null;
+}
 
 export type DiaperMode = "log" | "clear" | "add";
 
@@ -236,19 +242,28 @@ export class JuniorQuicklog extends LitElement {
   _feedTap(): void {
     const feed = this._runningFeed;
     if (feed) void this._openFeedSheet(feed);
-    else void this._run("feed", () => this.ctx!.ws("babylog/entry/add", { kind: "bottle" }));
+    else void this._run("feed", () => this._startOrContinue(FEED_KINDS, "bottle"));
   }
 
   _sleepTap(): void {
     const sleep = this._runningSleep;
     if (!sleep) {
-      void this._run("sleep", () => this.ctx!.ws("babylog/entry/add", { kind: "sleep" }));
+      void this._run("sleep", () => this._startOrContinue(["sleep"], "sleep"));
     } else if (justStarted(sleep, Date.now())) {
       this._sheet = { kind: "sleep", entry: sleep, slider: true, back: this._elapsedMin(sleep), saving: false, error: null };
       this.requestUpdate();
     } else {
       void this._run("sleep", () => this.ctx!.ws("babylog/entry/update", { entry_id: sleep.id, end: this._nowLocal() }));
     }
+  }
+
+  /** Start a new session, or — if one of these kinds was stopped in the last minute — reopen it
+   * (clear its end) so the Stop was undone and the same session continues. */
+  _startOrContinue(kinds: string[], newKind: string): Promise<unknown> {
+    const stopped = justStopped(this.day?.entries, kinds, Date.now());
+    return stopped
+      ? this.ctx!.ws("babylog/entry/update", { entry_id: stopped.id, end: null })
+      : this.ctx!.ws("babylog/entry/add", { kind: newKind });
   }
 
   _elapsedMin(entry: Entry): number {
@@ -410,22 +425,31 @@ export class JuniorQuicklog extends LitElement {
   _stats(): TemplateResult {
     const d = this.day!;
     const s = d.summary;
-    const diapers = (d.entries ?? []).filter((e) => e.kind === "diaper");
-    const lastAt = diapers[0]?.at;
-    const sinceMin = lastAt ? Math.round((Date.now() - ms(lastAt)) / 60000) : null;
-    const pctText = (v: number | null): TemplateResult | typeof nothing =>
-      v == null
-        ? nothing
-        : html`<span class="p" style="color:${v > 100 ? "var(--c-ok)" : "var(--c-under)"}">${v}%</span> of usual`;
-    const stat = (k: string, color: string, value: string, sub: TemplateResult | string | typeof nothing, fill: number | null) => html`
+    const now = Date.now();
+    const entries = d.entries ?? [];
+    const sinceMin = (iso: string | null | undefined): number | null => (iso == null ? null : Math.max(0, Math.round((now - ms(iso)) / 60000)));
+    const ago = (min: number | null): string => (min == null ? "–" : min < 1 ? "just now" : `${hm(min)} ago`);
+
+    // How long ago the last of each kind was — always shown, so "today" reads at a glance. The
+    // "of usual" % only rides along when nothing is running (mid-session it would just crowd it out).
+    const pct = (v: number | null): TemplateResult | typeof nothing =>
+      v == null ? nothing : html` · <span class="p" style="color:${v > 100 ? "var(--c-ok)" : "var(--c-under)"}">${v}%</span>`;
+
+    const lastFeed = entries.find((e) => FEED_KINDS.includes(e.kind));
+    const feedSub = this._runningFeed ? "feeding now" : html`${ago(sinceMin(lastFeed?.end ?? lastFeed?.at))}${pct(s.milk_pct)}`;
+    const sleepNow = this._runningSleep;
+    const sleepSub = sleepNow ? `asleep ${hm(sinceMin(sleepNow.at) ?? 0)}` : html`${ago(sinceMin(entries.find((e) => e.kind === "sleep")?.end))}${pct(s.sleep_pct)}`;
+    const diapers = entries.filter((e) => e.kind === "diaper");
+
+    const stat = (k: string, color: string, value: string, sub: TemplateResult | string, fill: number | null) => html`
       <div class="qstat">
         ${fill == null ? nothing : html`<div class="fill" style="height:${Math.min(fill, 100)}%;background:${color}"></div>`}
         <div class="in"><div class="k"><i style="background:${color}"></i>${k}</div><div class="v">${value}</div><div class="s">${sub}</div></div>
       </div>`;
     return html`<div class="stats">
-      ${stat("Fed today", C.bottle, `${s.milk_ml} mL`, html`${pctText(s.milk_pct)} · ${s.feeds} feed${s.feeds === 1 ? "" : "s"}`, s.milk_pct)}
-      ${stat("Slept today", C.sleep, hm(d.day.sleep_min), pctText(s.sleep_pct), s.sleep_pct)}
-      ${stat("Last nappy", C.wet, sinceMin == null ? "–" : hm(sinceMin), sinceMin == null ? "none today" : `ago · ${diapers.length} today`, null)}
+      ${stat("Fed", C.bottle, `${s.milk_ml} mL`, feedSub, s.milk_pct)}
+      ${stat("Slept", C.sleep, hm(d.day.sleep_min), sleepSub, s.sleep_pct)}
+      ${stat("Nappy", C.wet, String(diapers.length), ago(sinceMin(diapers[0]?.at)), null)}
     </div>`;
   }
 
@@ -704,6 +728,9 @@ export class JuniorQuicklog extends LitElement {
         gap: 6px;
         font-size: 12px;
         color: var(--secondary-text-color);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       .qstat .k i {
         width: 9px;
@@ -715,11 +742,15 @@ export class JuniorQuicklog extends LitElement {
         font-size: 20px;
         font-weight: 600;
         margin-top: 3px;
+        white-space: nowrap;
       }
       .qstat .s {
         font-size: 11.5px;
         color: var(--secondary-text-color);
         margin-top: 2px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       .qstat .p {
         font-weight: 600;
@@ -906,6 +937,7 @@ export class JuniorQuicklog extends LitElement {
         .stats {
           display: grid;
           grid-template-columns: 1fr 1fr 1fr;
+          grid-auto-rows: 1fr; /* the three tiles share one row, same height */
           gap: 8px;
           margin-bottom: 12px;
         }
