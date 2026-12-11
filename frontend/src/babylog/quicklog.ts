@@ -86,6 +86,23 @@ export function topValues(nums: number[], k: number): number[] {
     .sort((a, b) => a - b);
 }
 
+/** Estimate when the next diaper is due from recent changes (newest-first times),
+ * or null if there are too few today. Uses the mean gap between the last `keep`. */
+export function nextDiaperAt(times: number[], keep = 6): number | null {
+  const t = times.slice(0, keep + 1);
+  if (t.length < 2) return null;
+  let sum = 0;
+  for (let i = 0; i < t.length - 1; i++) sum += t[i] - t[i + 1];
+  return t[0] + sum / (t.length - 1);
+}
+
+/** "~40m" / "~2h 10m" to a target time, "due" if it has passed, "–" if unknown. */
+export function toNext(targetMs: number | null, now: number): string {
+  if (targetMs == null) return "–";
+  const min = Math.round((targetMs - now) / 60000);
+  return min <= 0 ? "due" : `~${hm(min)}`;
+}
+
 /** A live duration: "0:48", "32:10", "1h 24m". */
 export function liveDur(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
@@ -441,15 +458,27 @@ export class JuniorQuicklog extends LitElement {
     const sleepSub = sleepNow ? `asleep ${hm(sinceMin(sleepNow.at) ?? 0)}` : html`${ago(sinceMin(entries.find((e) => e.kind === "sleep")?.end))}${pct(s.sleep_pct)}`;
     const diapers = entries.filter((e) => e.kind === "diaper");
 
-    const stat = (k: string, color: string, value: string, sub: TemplateResult | string, fill: number | null) => html`
+    // Time to the next of each: feed/sleep from the server forecast (feeds are
+    // predicted through the night too), the nappy from today's own interval.
+    const events = d.forecast?.events ?? [];
+    const likelyMs = (e: { likely: string } | undefined): number | null => (e ? ms(e.likely) : null);
+    const feedNext = toNext(likelyMs(events.find((e) => e.type === "feed")), now);
+    const sleepNext = toNext(likelyMs(events.find((e) => e.type !== "feed")), now);
+    const nappyNext = toNext(nextDiaperAt(diapers.map((e) => ms(e.at))), now);
+
+    const stat = (k: string, color: string, value: string, sub: TemplateResult | string, next: string, fill: number | null) => html`
       <div class="qstat">
         ${fill == null ? nothing : html`<div class="fill" style="height:${Math.min(fill, 100)}%;background:${color}"></div>`}
-        <div class="in"><div class="k"><i style="background:${color}"></i>${k}</div><div class="v">${value}</div><div class="s">${sub}</div></div>
+        <div class="in">
+          <div class="k"><i style="background:${color}"></i>${k}</div>
+          <div class="v">${value}</div><div class="s">${sub}</div>
+          <div class="n">next <b style="color:${color}">${next}</b></div>
+        </div>
       </div>`;
     return html`<div class="stats">
-      ${stat("Fed", C.bottle, `${s.milk_ml} mL`, feedSub, s.milk_pct)}
-      ${stat("Slept", C.sleep, hm(d.day.sleep_min), sleepSub, s.sleep_pct)}
-      ${stat("Nappy", C.wet, String(diapers.length), ago(sinceMin(diapers[0]?.at)), null)}
+      ${stat("Fed", C.bottle, `${s.milk_ml} mL`, feedSub, feedNext, s.milk_pct)}
+      ${stat("Slept", C.sleep, hm(d.day.sleep_min), sleepSub, sleepNext, s.sleep_pct)}
+      ${stat("Nappy", C.wet, String(diapers.length), ago(sinceMin(diapers[0]?.at)), nappyNext, null)}
     </div>`;
   }
 
@@ -754,6 +783,18 @@ export class JuniorQuicklog extends LitElement {
       }
       .qstat .p {
         font-weight: 600;
+      }
+      .qstat .n {
+        font-size: 11px;
+        color: var(--secondary-text-color);
+        margin-top: 3px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .qstat .n b {
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
       }
       /* bottom sheet */
       .scrim {

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTimeZone } from "../../src/babylog/common.js";
 import "../../src/babylog/quicklog.js";
 import {
-  diaperMode, justStarted, justStopped, liveDur, type JuniorQuicklog, mode, recentDiaper, running, topValues,
+  diaperMode, justStarted, justStopped, liveDur, type JuniorQuicklog, mode, nextDiaperAt, recentDiaper, running, toNext, topValues,
 } from "../../src/babylog/quicklog.js";
 
 const FEED = ["bottle", "feeding"];
@@ -78,6 +78,22 @@ describe("quick-log helpers", () => {
     expect(liveDur(32 * 60 + 10)).toBe("32:10");
     expect(liveDur(3600 + 24 * 60)).toBe("1h 24m");
   });
+
+  it("estimates the next diaper from the recent interval", () => {
+    const t = (hhmm: string): number => new Date(`2026-12-02T${hhmm}:00Z`).getTime();
+    // newest-first, ~1 h apart → next is one hour past the latest
+    expect(nextDiaperAt([t("14:20"), t("13:20"), t("12:20")])).toBe(t("15:20"));
+    expect(nextDiaperAt([t("14:00")])).toBeNull(); // too few
+    expect(nextDiaperAt([])).toBeNull();
+  });
+
+  it("formats a time-to-next", () => {
+    const now = NOW.getTime();
+    expect(toNext(now + 40 * 60000, now)).toBe("~40m");
+    expect(toNext(now + 90 * 60000, now)).toBe("~1h 30m");
+    expect(toNext(now - 5 * 60000, now)).toBe("due");
+    expect(toNext(null, now)).toBe("–");
+  });
 });
 
 // MARK: element
@@ -147,6 +163,22 @@ describe("junior-quicklog buttons", () => {
     expect(subs[0]).toContain("25m ago");
     expect(subs[1]).toContain("40m ago");
     expect(subs[2]).toContain("1h 20m ago");
+  });
+
+  it("shows time to next for feed, sleep (forecast) and nappy (own interval)", async () => {
+    const ev = (type: "feed" | "sleep" | "wake", likely: string) => ({ type, likely, earliest: likely, latest: likely });
+    ctx = fakeCtx({});
+    const d = day(
+      [
+        entry({ id: "d1", kind: "diaper", wet: true, at: "2026-12-02T14:20:00+00:00" }),
+        entry({ id: "d2", kind: "diaper", wet: true, at: "2026-12-02T13:20:00+00:00" }),
+        entry({ id: "d3", kind: "diaper", wet: true, at: "2026-12-02T12:20:00+00:00" }),
+      ],
+      { forecast: { start: "2026-12-02T11:00:00+00:00", end: "2026-12-03T03:00:00+00:00", events: [ev("feed", "2026-12-02T15:40:00+00:00"), ev("sleep", "2026-12-02T16:30:00+00:00")] } },
+    );
+    const el = await mount<JuniorQuicklog>("junior-quicklog", { ctx, day: d });
+    await settle(el);
+    expect($$(el, ".qstat .n b").map(text)).toEqual(["~40m", "~1h 30m", "~20m"]);
   });
 
   it("stops a running feed through the amount sheet (most-common preselected)", async () => {

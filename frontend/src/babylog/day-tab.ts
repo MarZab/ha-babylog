@@ -17,6 +17,7 @@ import { baseStyles, C, day, dayOfMonth, errMsg, hm, JuniorTab, pad, spinner, ti
 import "./journal.js";
 import type { JuniorJournal } from "./journal.js";
 import "./quicklog.js";
+import { nextDiaperAt } from "./quicklog.js";
 import type { DayData } from "./types.js";
 
 const SLEEP_LABEL: Record<string, string> = { nap: "Nap", bedtime: "Bedtime", back_to_sleep: "Back to sleep", night: "Night", morning: "Up for the day" };
@@ -232,10 +233,13 @@ export class DayTab extends JuniorTab {
         ? `${nextSleep.kind === "morning" ? "Up for the day" : "Wakes"} ${at(nextSleep)}`
         : `${SLEEP_LABEL[nextSleep.kind ?? ""] ?? "Sleep"} ${at(nextSleep)}`;
     const feeds = `${s.feeds} feed${s.feeds === 1 ? "" : "s"}${s.bottles ? ` · ${s.bottles} bottle${s.bottles === 1 ? "" : "s"}` : ""}`;
+    // The forecast has no diaper event, so estimate the next change from today's interval.
+    const diaperEta = nextDiaperAt(d.entries.filter((e) => e.kind === "diaper").map((e) => new Date(e.at).getTime()));
+    const diaperNext = diaperEta == null ? "Next diaper –" : `Next diaper ~${timeOf(new Date(diaperEta).toISOString(), lang)}`;
     return html`
       <div class="tilewrap${d.today ? " with-next" : ""}">${tile("Milk", `${s.milk_ml} mL`, feeds, C.bottle, s.milk_pct)}${next(`Next feed ${at(nextFeed)}`)}</div>
       <div class="tilewrap${d.today ? " with-next" : ""}">${tile("Sleep", hm(st.sleep_min), `night ${hm(st.night_sleep_min)} · naps ${hm(st.day_sleep_min)}`, C.sleep, s.sleep_pct)}${next(sleepNext)}</div>
-      <div class="tilewrap">${tile("Diapers", `${st.diapers}`, `${st.wet} wet · ${st.poopy} poopy`, C.wet)}</div>`;
+      <div class="tilewrap${d.today ? " with-next" : ""}">${tile("Diapers", `${st.diapers}`, `${st.wet} wet · ${st.poopy} poopy`, C.wet)}${next(diaperNext)}</div>`;
   }
 
   static styles = [
