@@ -11,7 +11,7 @@
 // - Sleep: Start sleep opens a running sleep; Stop sleep ends it now.
 // - Re-tapping a running feed/sleep always stops it (end = now). Only when it was started < 2 min ago
 //   the stop sheet adds a time slider so the event ends now and starts at (now − slider).
-// - Wet / Poopy: log a fresh nappy; if one was logged in the last 10 min, the same type clears it
+// - Wet / Poopy: log a fresh diaper; if one was logged in the last 10 min, the same type clears it
 //   (with a toast to undo) and the other type adds to that same change.
 //
 // After every write it fires `journal-changed` so the Day tab reloads; the button state is read back
@@ -27,7 +27,7 @@ import type { Ctx, DayData, Entry } from "./types.js";
 
 const SESSION_WINDOW_MS = 2 * 60 * 1000; // "just started": the backdate slider shows under this
 const CONTINUE_WINDOW_MS = 60 * 1000; // start within this of stopping a feed/sleep continues it
-const DIAPER_WINDOW_MS = 10 * 60 * 1000; // a nappy this recent is the one Clear/Add act on
+const DIAPER_WINDOW_MS = 10 * 60 * 1000; // a diaper this recent is the one Clear/Add act on
 const DEFAULT_AMOUNT = 120; // when there is no history yet
 const AMOUNT_STEP = 10;
 const AMOUNT_MAX = 2000;
@@ -59,7 +59,7 @@ export function justStopped(entries: Entry[] | undefined, kinds: string[], now: 
 
 export type DiaperMode = "log" | "clear" | "add";
 
-/** What tapping Wet / Poopy does, given the recent nappy (if any). */
+/** What tapping Wet / Poopy does, given the recent diaper (if any). */
 export function diaperMode(recent: Entry | null, which: "wet" | "poopy"): DiaperMode {
   if (!recent) return "log";
   return (which === "wet" ? recent.wet : recent.pooped) ? "clear" : "add";
@@ -362,7 +362,7 @@ export class JuniorQuicklog extends LitElement {
     }
   }
 
-  /** Clear one side of a recent nappy: unset it (keeping the other), or delete a nappy that only had
+  /** Clear one side of a recent diaper: unset it (keeping the other), or delete a diaper that only had
    * this side. A toast offers to undo. */
   async _clearDiaper(recent: Entry, which: "wet" | "poopy", key: "wet" | "pooped", other: "wet" | "pooped"): Promise<void> {
     const bothSides = recent.wet && recent.pooped;
@@ -374,7 +374,7 @@ export class JuniorQuicklog extends LitElement {
     const undo = bothSides
       ? () => this._run(which, () => this.ctx!.ws("babylog/entry/update", { entry_id: recent.id, [key]: true }))
       : () => this._run(which, () => this.ctx!.ws("babylog/entry/add", { kind: "diaper", at: local(recent.at, this._tz), [key]: true, [other]: false }));
-    this._showToast(`Cleared ${which === "wet" ? "wet" : "poopy"} nappy`, () => void undo());
+    this._showToast(`Cleared ${which === "wet" ? "wet" : "poopy"} diaper`, () => void undo());
   }
 
   _showToast(text: string, undo: () => void): void {
@@ -429,10 +429,15 @@ export class JuniorQuicklog extends LitElement {
   render(): TemplateResult | typeof nothing {
     if (!this.ctx || !this.day) return nothing;
     void this._tick; // read, so the ticker redraws the live timers
+    // The stats show on every day (mobile), but Quick log only ever logs today, so the
+    // title and the buttons appear only then (a past day shows the stats alone).
+    const interactive = this.day.today;
     return html`
-      <div class="head"><h2>Quick log</h2></div>
+      ${interactive ? html`<div class="head"><h2>Quick log</h2></div>` : nothing}
       ${this._stats()}
-      <div class="grid">${this._feedBtn()}${this._sleepBtn()}${this._diaperBtn("wet")}${this._diaperBtn("poopy")}</div>
+      ${interactive
+        ? html`<div class="grid">${this._feedBtn()}${this._sleepBtn()}${this._diaperBtn("wet")}${this._diaperBtn("poopy")}</div>`
+        : nothing}
       ${this._error ? html`<div class="err">${this._error}</div>` : nothing}
       ${this._sheet ? this._sheetHtml(this._sheet) : nothing}
       ${this._toast ? this._toastHtml(this._toast) : nothing}
@@ -441,44 +446,64 @@ export class JuniorQuicklog extends LitElement {
 
   _stats(): TemplateResult {
     const d = this.day!;
-    const s = d.summary;
+    const s = d.summary, st = d.day;
+    const today = d.today;
     const now = Date.now();
     const entries = d.entries ?? [];
     const sinceMin = (iso: string | null | undefined): number | null => (iso == null ? null : Math.max(0, Math.round((now - ms(iso)) / 60000)));
-    const ago = (min: number | null): string => (min == null ? "–" : min < 1 ? "just now" : `${hm(min)} ago`);
-
-    // How long ago the last of each kind was — always shown, so "today" reads at a glance. The
-    // "of usual" % only rides along when nothing is running (mid-session it would just crowd it out).
+    // The big line is a prominent number with a small trailing unit, so "1h 20m ago" fits a
+    // narrow 3-up tile without the number itself shrinking.
+    type Big = { num: string; unit?: string };
+    const agoBig = (iso: string | null | undefined): Big => {
+      const min = sinceMin(iso);
+      return min == null ? { num: "–" } : min < 1 ? { num: "just now" } : { num: hm(min), unit: "ago" };
+    };
+    // The muted total line carries the "of usual" % alongside the amount.
     const pct = (v: number | null): TemplateResult | typeof nothing =>
       v == null ? nothing : html` · <span class="p" style="color:${v > 100 ? "var(--c-ok)" : "var(--c-under)"}">${v}%</span>`;
 
     const lastFeed = entries.find((e) => FEED_KINDS.includes(e.kind));
-    const feedSub = this._runningFeed ? "feeding now" : html`${ago(sinceMin(lastFeed?.end ?? lastFeed?.at))}${pct(s.milk_pct)}`;
     const sleepNow = this._runningSleep;
-    const sleepSub = sleepNow ? `asleep ${hm(sinceMin(sleepNow.at) ?? 0)}` : html`${ago(sinceMin(entries.find((e) => e.kind === "sleep")?.end))}${pct(s.sleep_pct)}`;
     const diapers = entries.filter((e) => e.kind === "diaper");
 
     // Time to the next of each: feed/sleep from the server forecast (feeds are
-    // predicted through the night too), the nappy from today's own interval.
+    // predicted through the night too), the diaper from today's own interval.
     const events = d.forecast?.events ?? [];
     const likelyMs = (e: { likely: string } | undefined): number | null => (e ? ms(e.likely) : null);
     const feedNext = toNext(likelyMs(events.find((e) => e.type === "feed")), now);
     const sleepNext = toNext(likelyMs(events.find((e) => e.type !== "feed")), now);
-    const nappyNext = toNext(nextDiaperAt(diapers.map((e) => ms(e.at))), now);
+    const diaperNext = toNext(nextDiaperAt(diapers.map((e) => ms(e.at))), now);
+    // Say what is coming, not just when: "hungry in ~40m", "wakes up in ~2h", …
+    const phrase = (lead: string, due: string, n: string): string => (n === "–" ? "" : n === "due" ? due : `${lead} ${n}`);
 
-    const stat = (k: string, color: string, value: string, sub: TemplateResult | string, next: string, fill: number | null) => html`
+    // On today each tile leads with how long ago the last one was, then what is next, then the
+    // running total (small, muted). On a past day there is no "ago" or "next": the total leads.
+    const feedBig: Big = today ? (this._runningFeed ? { num: "feeding", unit: "now" } : agoBig(lastFeed?.end ?? lastFeed?.at)) : { num: `${s.milk_ml} mL` };
+    const feedSub = today ? html`${s.milk_ml} mL${pct(s.milk_pct)}` : `${s.feeds} feed${s.feeds === 1 ? "" : "s"}`;
+    const sleepBig: Big = today
+      ? (sleepNow ? { num: "asleep", unit: hm(sinceMin(sleepNow.at) ?? 0) } : agoBig(entries.find((e) => e.kind === "sleep")?.end))
+      : { num: hm(st.sleep_min) };
+    const sleepSub = today ? html`${hm(st.sleep_min)}${pct(s.sleep_pct)}` : `night ${hm(st.night_sleep_min)} · naps ${hm(st.day_sleep_min)}`;
+    const diaperBig: Big = today ? agoBig(diapers[0]?.at) : { num: String(st.diapers) };
+    const diaperSub = `${st.wet} wet · ${st.poopy} poopy`;
+    const sleepPhrase = sleepNow ? phrase("wakes up in", "waking up", sleepNext) : phrase("sleeps in", "ready to sleep", sleepNext);
+
+    // On today the "next" row is always rendered (empty when there is no estimate) and given a
+    // fixed height, so every tile has the same rows at the same heights and their lines line up.
+    const stat = (k: string, color: string, big: Big, next: string | null, sub: TemplateResult | string, fill: number | null) => html`
       <div class="qstat">
         ${fill == null ? nothing : html`<div class="fill" style="height:${Math.min(fill, 100)}%;background:${color}"></div>`}
         <div class="in">
           <div class="k"><i style="background:${color}"></i>${k}</div>
-          <div class="v">${value}</div><div class="s">${sub}</div>
-          <div class="n">next <b style="color:${color}">${next}</b></div>
+          <div class="big"><b>${big.num}</b>${big.unit ? html`<span class="u">${big.unit}</span>` : nothing}</div>
+          ${next === null ? nothing : html`<div class="n" style="color:${color}">${next}</div>`}
+          <div class="sub">${sub}</div>
         </div>
       </div>`;
     return html`<div class="stats">
-      ${stat("Fed", C.bottle, `${s.milk_ml} mL`, feedSub, feedNext, s.milk_pct)}
-      ${stat("Slept", C.sleep, hm(d.day.sleep_min), sleepSub, sleepNext, s.sleep_pct)}
-      ${stat("Nappy", C.wet, String(diapers.length), ago(sinceMin(diapers[0]?.at)), nappyNext, null)}
+      ${stat("Fed", C.bottle, feedBig, today ? phrase("hungry in", "hungry now", feedNext) : null, feedSub, s.milk_pct)}
+      ${stat("Slept", C.sleep, sleepBig, today ? sleepPhrase : null, sleepSub, s.sleep_pct)}
+      ${stat("Diaper", C.wet, diaperBig, today ? phrase("diaper in", "diaper due", diaperNext) : null, diaperSub, null)}
     </div>`;
   }
 
@@ -520,10 +545,10 @@ export class JuniorQuicklog extends LitElement {
     const name = which === "wet" ? "wet" : "poopy";
     const when = recent ? this._clock(recent.at) : "";
     if (action === "log")
-      return this._btn(cls, { label: which === "wet" ? "Wet nappy" : "Poopy nappy", sub: "log now", tag: which, onClick: () => this._diaperTap(which) });
+      return this._btn(cls, { label: which === "wet" ? "Wet diaper" : "Poopy diaper", sub: "log now", tag: which, onClick: () => this._diaperTap(which) });
     if (action === "add")
-      return this._btn(cls, { label: `Add ${name}`, sub: `to ${when} nappy`, badge: true, tag: which, onClick: () => this._diaperTap(which) });
-    return this._btn(cls, { label: `Clear ${name}`, sub: `undo ${when} nappy`, variant: "ghost", tag: which, onClick: () => this._diaperTap(which) });
+      return this._btn(cls, { label: `Add ${name}`, sub: `to ${when} diaper`, tag: which, onClick: () => this._diaperTap(which) });
+    return this._btn(cls, { label: `Clear ${name}`, sub: `undo ${when} diaper`, variant: "ghost", tag: which, onClick: () => this._diaperTap(which) });
   }
 
   _sheetHtml(s: Sheet): TemplateResult {
@@ -750,6 +775,11 @@ export class JuniorQuicklog extends LitElement {
       }
       .qstat .in {
         position: relative;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-evenly;
+        gap: 4px;
       }
       .qstat .k {
         display: flex;
@@ -767,34 +797,39 @@ export class JuniorQuicklog extends LitElement {
         border-radius: 3px;
         flex: none;
       }
-      .qstat .v {
-        font-size: 20px;
-        font-weight: 600;
-        margin-top: 3px;
+      /* Time ago leads, big (a prominent number with a small unit); "next up" is the prominent,
+         tinted line; the total is small and muted. */
+      .qstat .big {
         white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
-      .qstat .s {
-        font-size: 11.5px;
+      .qstat .big b {
+        font-size: 20px;
+        font-weight: 700;
+      }
+      .qstat .big .u {
+        font-size: 11px;
         color: var(--secondary-text-color);
-        margin-top: 2px;
+        margin-left: 3px;
+      }
+      .qstat .n {
+        font-size: 12.5px;
+        font-weight: 600;
+        line-height: 1.25;
+        /* two lines reserved, so a wrapping phrase and a short one keep the rows aligned */
+        min-height: 2.5em;
+        font-variant-numeric: tabular-nums;
+      }
+      .qstat .sub {
+        font-size: 11px;
+        color: var(--secondary-text-color);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
       .qstat .p {
         font-weight: 600;
-      }
-      .qstat .n {
-        font-size: 11px;
-        color: var(--secondary-text-color);
-        margin-top: 3px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .qstat .n b {
-        font-weight: 600;
-        font-variant-numeric: tabular-nums;
       }
       /* bottom sheet */
       .scrim {
@@ -989,7 +1024,7 @@ export class JuniorQuicklog extends LitElement {
         .ql {
           flex-direction: column;
           align-items: flex-start;
-          justify-content: center;
+          justify-content: space-evenly;
           gap: 9px;
           min-height: 112px;
         }

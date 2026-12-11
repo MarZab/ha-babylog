@@ -202,9 +202,7 @@ export class DayTab extends JuniorTab {
             <div class="head"><h2>${d.today ? "Today" : "Timeline"}</h2>${legendHtml(d.today)}</div>
             ${timeline(d, lang, this._drawnWidth)}
           </div>
-          ${d.today
-            ? html`<junior-quicklog class="quicklog" .ctx=${this.ctx} .day=${d} @journal-changed=${() => this.load()}></junior-quicklog>`
-            : nothing}
+          <junior-quicklog class="quicklog${d.today ? " today" : ""}" .ctx=${this.ctx} .day=${d} @journal-changed=${() => this.load()}></junior-quicklog>
           <div class="card journal"><div class="head"><h2>Journal</h2></div>${j}</div>
         </div>
       </div>`;
@@ -441,6 +439,11 @@ export class DayTab extends JuniorTab {
         gap: 16px;
         order: 2;
       }
+      /* Desktop shows the detailed side tiles; Quick log is only the buttons, on today. On a
+         past day it has no buttons and its stats are hidden here, so it would be an empty box. */
+      .quicklog:not(.today) {
+        display: none;
+      }
       .tilewrap.with-next .tile {
         border-bottom-left-radius: 0;
         border-bottom-right-radius: 0;
@@ -478,12 +481,13 @@ export class DayTab extends JuniorTab {
         .layout {
           grid-template-columns: 1fr;
         }
-        /* On today the Quick log carries its own light stats and leads, so the detailed
-           side tiles step aside; on other days they stay (there is no Quick log). */
-        .layout.today .quicklog {
+        /* Every day leads with the 3-column stat strip (Quick log); the detailed side tiles,
+           which repeat it, step aside on mobile. On today Quick log also carries its buttons. */
+        .quicklog {
+          display: block;
           order: -1;
         }
-        .layout.today .side {
+        .side {
           display: none;
         }
         .side {

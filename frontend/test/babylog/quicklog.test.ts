@@ -37,7 +37,7 @@ describe("quick-log helpers", () => {
     expect(running([entry({ kind: "sleep", end: null })], ["bottle", "feeding"])).toBeNull();
   });
 
-  it("finds a nappy only within the 10-minute window", () => {
+  it("finds a diaper only within the 10-minute window", () => {
     const at5 = entry({ id: "a", kind: "diaper", wet: true, at: "2026-12-02T14:55:00+00:00" });
     const at20 = entry({ id: "b", kind: "diaper", wet: true, at: "2026-12-02T14:40:00+00:00" });
     expect(recentDiaper([at5], NOW.getTime())?.id).toBe("a");
@@ -57,7 +57,7 @@ describe("quick-log helpers", () => {
     expect(justStopped([entry({ kind: "bottle", end: null })], FEED, NOW.getTime())).toBeNull(); // still running
   });
 
-  it("decides what a nappy tap does", () => {
+  it("decides what a diaper tap does", () => {
     expect(diaperMode(null, "wet")).toBe("log");
     expect(diaperMode(entry({ kind: "diaper", wet: true, pooped: false }), "wet")).toBe("clear");
     expect(diaperMode(entry({ kind: "diaper", wet: true, pooped: false }), "poopy")).toBe("add");
@@ -119,9 +119,9 @@ async function ql(entries: Entry[], handlers: Record<string, (m: Record<string, 
 const labels = (el: JuniorQuicklog): string[] => $$(el, ".ql .lab").map(text);
 
 describe("junior-quicklog buttons", () => {
-  it("shows the resting labels and starts a feed / sleep / nappy", async () => {
+  it("shows the resting labels and starts a feed / sleep / diaper", async () => {
     const el = await ql([]);
-    expect(labels(el)).toEqual(["Start feeding", "Start sleep", "Wet nappy", "Poopy nappy"]);
+    expect(labels(el)).toEqual(["Start feeding", "Start sleep", "Wet diaper", "Poopy diaper"]);
 
     $<HTMLButtonElement>(el, ".ql.feed")!.click();
     await settle(el);
@@ -153,19 +153,17 @@ describe("junior-quicklog buttons", () => {
     expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "S", end: null });
   });
 
-  it("stats always say how long ago, and the tiles hold one value line each", async () => {
+  it("each today tile leads with how long ago the last one was", async () => {
     const el = await ql([
       entry({ id: "f", kind: "bottle", end: "2026-12-02T14:35:00+00:00" }), // 25 min ago
       entry({ id: "s", kind: "sleep", end: "2026-12-02T14:20:00+00:00" }), // 40 min ago
       entry({ id: "d", kind: "diaper", wet: true, at: "2026-12-02T13:40:00+00:00" }), // 1h 20m ago
     ]);
-    const subs = $$(el, ".qstat .s").map(text);
-    expect(subs[0]).toContain("25m ago");
-    expect(subs[1]).toContain("40m ago");
-    expect(subs[2]).toContain("1h 20m ago");
+    expect($$(el, ".qstat .big b").map(text)).toEqual(["25m", "40m", "1h 20m"]);
+    expect($$(el, ".qstat .big .u").map(text)).toEqual(["ago", "ago", "ago"]);
   });
 
-  it("shows time to next for feed, sleep (forecast) and nappy (own interval)", async () => {
+  it("the next line says what is coming: feed/sleep from the forecast, diaper from its interval", async () => {
     const ev = (type: "feed" | "sleep" | "wake", likely: string) => ({ type, likely, earliest: likely, latest: likely });
     ctx = fakeCtx({});
     const d = day(
@@ -178,7 +176,7 @@ describe("junior-quicklog buttons", () => {
     );
     const el = await mount<JuniorQuicklog>("junior-quicklog", { ctx, day: d });
     await settle(el);
-    expect($$(el, ".qstat .n b").map(text)).toEqual(["~40m", "~1h 30m", "~20m"]);
+    expect($$(el, ".qstat .n").map(text)).toEqual(["hungry in ~40m", "sleeps in ~1h 30m", "diaper in ~20m"]);
   });
 
   it("stops a running feed through the amount sheet (most-common preselected)", async () => {
@@ -223,22 +221,22 @@ describe("junior-quicklog buttons", () => {
     expect(callsOf(ctx, "babylog/entry/update")[0]).toMatchObject({ entry_id: "S" });
   });
 
-  it("clears / adds to a recent nappy, with a toast to undo a clear", async () => {
+  it("clears / adds to a recent diaper, with a toast to undo a clear", async () => {
     const el = await ql([entry({ id: "D", kind: "diaper", wet: true, pooped: false, at: "2026-12-02T14:56:00+00:00" })]);
     expect(labels(el).slice(2)).toEqual(["Clear wet", "Add poopy"]);
 
-    // Add poopy to the same nappy.
+    // Add poopy to the same diaper.
     $<HTMLButtonElement>(el, ".ql.poopy")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "D", pooped: true });
 
-    // Clear wet: a wet-only nappy is deleted, and a toast offers undo.
+    // Clear wet: a wet-only diaper is deleted, and a toast offers undo.
     $<HTMLButtonElement>(el, ".ql.wet")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/delete").at(-1)).toEqual({ baby_id: "b1", entry_id: "D" });
-    expect(text($(el, ".toast"))).toContain("Cleared wet nappy");
+    expect(text($(el, ".toast"))).toContain("Cleared wet diaper");
 
-    $<HTMLButtonElement>(el, ".toast button")!.click(); // Undo re-adds the nappy
+    $<HTMLButtonElement>(el, ".toast button")!.click(); // Undo re-adds the diaper
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/add").at(-1)).toMatchObject({ kind: "diaper", wet: true, pooped: false });
   });
