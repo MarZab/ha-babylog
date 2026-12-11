@@ -257,6 +257,18 @@ def test_night_bottle_predicted_without_a_recorded_waking() -> None:
     assert feeds_before, "forecast shows no night feed before morning"
 
 
+def test_first_night_bottle_predicted_after_bedtime() -> None:
+    """At 20:00, asleep since 19:30 with no night bottle yet: predict the first one
+    (~23:00) from the usual bedtime-to-first-feed gap, not the 06:30 morning wake."""
+    now = DAY0 + timedelta(days=16, hours=20)
+    p = predict(night_bottle_history(now), now, UTC)
+    assert p.asleep
+    assert p.feed is not None
+    assert "first night feed after bedtime" in p.feed.basis
+    assert p.feed.contains(DAY0 + timedelta(days=16, hours=23))  # the real first bottle
+    assert p.feed.likely < DAY0 + timedelta(days=17, hours=5)  # well before morning
+
+
 def test_morning_wake_shifts_with_bedtime() -> None:
     """The morning estimate follows tonight's bedtime, not a fixed clock time."""
     early_now = last_bed((18, 30)) + timedelta(minutes=1)

@@ -408,6 +408,24 @@ def _feed_interval_band(feeds: list[Episode], now: datetime, pattern: NightPatte
     return None
 
 
+def _first_night_feed_band(
+    feeds: list[Episode], pattern: NightPattern, bed_start: datetime
+) -> Band | None:
+    """When the first feed of the night usually falls, measured from bedtime, so
+    the first night bottle is predicted before any has been taken tonight."""
+    gaps = [
+        g
+        for n in pattern.nights
+        if (first := next((f for f in feeds if n.bed < f.start < n.wake), None)) is not None
+        and 0 < (g := _min(first.start - n.bed)) <= MAX_FEED_GAP_MIN
+    ]
+    if q := quantiles(gaps):
+        return Band.after(
+            bed_start, q, f"first night feed after bedtime, last {len(pattern.nights)} nights"
+        )
+    return None
+
+
 def _night_start(sleeps: list[Episode], active: Episode, pattern: NightPattern) -> datetime:
     """Tonight's bedtime: walk back from the current sleep through night sleeps
     joined by short (in-night) gaps, so a waking mid-night still anchors on when
@@ -554,11 +572,16 @@ def predict(records: list[Record], now: datetime, tz: tzinfo) -> Prediction:
             # At night the baby is fed on waking — but many parents log the night
             # bottle without recording the waking (the sleep stays unbroken), so the
             # sleep model never sees a night waking and would pin the feed to the
-            # morning. When the last feed was itself a night feed, its interval knows
-            # when the next night bottle is due; take whichever feed comes first. A
-            # day interval (projected from the evening feed into sleep) is spurious.
+            # morning. Predict the night bottle from the recorded feeds instead:
+            # once one has been taken, from its interval; before the first one, from
+            # the usual gap between bedtime and that first night feed. Take whichever
+            # feed comes first (a day interval projected into sleep would be spurious).
             on_waking = replace(sleep_band, basis=f"on waking ({sleep_band.basis})")
-            night_feed = interval if interval and pattern.is_night(feeds[-1].start) else None
+            night_feed = (
+                interval
+                if interval and pattern.is_night(feeds[-1].start)
+                else _first_night_feed_band(feeds, pattern, _night_start(sleeps, active, pattern))
+            )
             feed_band = min(
                 (b for b in (on_waking, night_feed) if b is not None),
                 key=lambda b: b.likely,
