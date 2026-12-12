@@ -2,6 +2,25 @@
 
 All notable changes to Junior Baby Log are listed here. Versions follow [Semantic Versioning](https://semver.org/); pre-releases use Home Assistant's style (`1.0.0b1`, `1.0.0rc1`). `mise run release` releases a version; its section here becomes the GitHub release text.
 
+## 0.6.0
+
+- **Quick log on the Day tab**: big Start/Stop buttons for what you log most — feeding (a bottle,
+  with an amount sheet that preselects your most common amount and offers the four you use most),
+  sleep, and wet or poopy diapers. Re-tapping a running session stops it; started under two
+  minutes ago it also offers a slider to backdate the start, and tapping Start again within a
+  minute of stopping reopens the same session, so a mistaken Stop is undone. Live timers, and a
+  toast to undo a cleared diaper. The buttons sit above the Journal, on today.
+- **Stat tiles that say what's next**: the three tiles (Fed / Slept / Diaper) show how long ago
+  the last one was and how long until the next — "hungry in ~40m", "wakes up in ~2h", "diaper in
+  ~40m" — alongside the day's totals and feed count. They read the same on the phone and the
+  desktop, and now show on every day.
+- **Better night predictions**: the next feed and the morning wake follow what you actually log.
+  Night feeds continue the baby's own feed rhythm (the first night bottle from the usual gap after
+  bedtime), so a feed estimate shows through the night even when the waking is logged only as the
+  bottle. The morning wake blends the usual wake time with tonight's bedtime and the usual night
+  length, so a late or early night shifts it.
+- "Nappy" is now "diaper" throughout the Quick log.
+
 ## 0.5.0
 
 - **Sync only over your own network or a VPN**: the pairing link is always your instance's own
