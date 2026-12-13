@@ -33,7 +33,7 @@ import uuid
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 
-from . import photos
+from . import photos, videos
 from ._kit.database import DatabaseAccess
 from ._kit.rows import Q, all_of, eq, one_of
 from .const import (
@@ -397,14 +397,36 @@ class BabyLogStore:
         modified_at: datetime | None = None,
         default_at: datetime | None = None,
     ) -> tuple[Record, dict[str, Any]]:
-        """A photo entry with its file (photos.py). `at` defaults to the photo's
-        EXIF time, else `default_at`, else now. Sending the same `record_id` again (a retry)
-        returns the stored photo. Raises photos.PhotoError for a bad file."""
-        info = await self._run(photos.inspect, data, content_type)
+        """A photo or video entry with its file (photos.py, videos.py). A video / Live Photo (a
+        .mov or .mp4) is detected and stored as the record's file, dated by its creation time;
+        otherwise it is an image, dated by its EXIF time. `at` wins when given, else the file's own
+        time, else `default_at`, else now. Sending the same `record_id` again (a retry) returns the
+        stored entry. Raises photos.PhotoError / videos.VideoError for a bad file."""
         tz = dt_util.get_default_time_zone()
         now = dt_util.utcnow()
+        is_video = videos.looks_like_video(data, content_type)
+        if is_video:
+            vinfo = await self._run(videos.inspect, data, content_type)
+            ext, ct, width, height, duration = (
+                vinfo.ext,
+                vinfo.content_type,
+                vinfo.width,
+                vinfo.height,
+                vinfo.duration,
+            )
+            taken = vinfo.taken  # the container creation time, already aware UTC
+        else:
+            info = await self._run(photos.inspect, data, content_type)
+            ext, ct, width, height, duration = (
+                info.ext,
+                info.content_type,
+                info.width,
+                info.height,
+                None,
+            )
+            taken = info.taken.replace(tzinfo=tz) if info.taken else None  # EXIF: camera-local time
         if at is None:
-            at = info.taken.replace(tzinfo=tz) if info.taken else (default_at or now)
+            at = taken or default_at or now
         at = as_utc(at)
         record_id = record_id or str(uuid.uuid4()).upper()
         local = at.astimezone(tz)
@@ -428,18 +450,22 @@ class BabyLogStore:
                 return False, (Record.from_dict(raw), existing)
             base = self.db.path.parent
             (base / folder).mkdir(parents=True, exist_ok=True)
+            file = (folder / f"{record_id}.{ext}").as_posix()
             photo = {
                 "record_id": record_id,
-                "file": (folder / f"{record_id}.{info.ext}").as_posix(),
-                "thumb": (folder / f"{record_id}.thumb.jpg").as_posix() if info.thumb else None,
-                "content_type": info.content_type,
+                "file": file,
+                "thumb": None,  # thumbnails render on demand now (pictures.py); the column stays
+                "content_type": ct,
                 "size": len(data),
-                "width": info.width,
-                "height": info.height,
+                "width": width,
+                "height": height,
+                # Video columns (schema 5): the stored file is itself the video, so `video` points
+                # at it; None for a plain photo. A companion still would keep `file` as the still.
+                "video": file if is_video else None,
+                "video_content_type": ct if is_video else None,
+                "duration": duration,
             }
             _write_file(base / photo["file"], data)
-            if info.thumb:
-                _write_file(base / photo["thumb"], info.thumb)
             self._write(tx, record, babies)
             tx.put_photo(photo)
             return True, (record, photo)

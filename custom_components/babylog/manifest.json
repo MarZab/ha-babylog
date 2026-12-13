@@ -9,6 +9,7 @@
   ],
   "config_flow": true,
   "dependencies": [
+    "ffmpeg",
     "file_upload",
     "frontend",
     "http",
@@ -20,7 +21,9 @@
   "integration_type": "service",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/MarZab/ha-babylog/issues",
-  "requirements": [],
+  "requirements": [
+    "pillow-heif==1.8.1"
+  ],
   "single_config_entry": true,
   "version": "0.6.0"
 }

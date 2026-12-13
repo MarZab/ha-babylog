@@ -17,8 +17,9 @@ Tables:
 - `baby_settings` per-baby panel settings (JSON values), e.g. breastfeeding
 - `meta`     schema version, last sync
 
-Schema 2 added `photos`, schema 3 `baby_settings`; opening an older database
-adds them, after a copy of the file as it was (`_kit/sqlite.py`).
+Schema 2 added `photos`, schema 3 `baby_settings`, schema 5 the video columns on
+`photos`; opening an older database adds them, after a copy of the file as it was
+(`_kit/sqlite.py`).
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from ._kit.rows import (
     integer,
     json,
     one_of,
+    real,
     schema,
     text,
     time,
@@ -49,7 +51,15 @@ from ._kit.sqlite import open_database
 
 __all__ = ["Q", "from_us", "to_us"]
 
-SCHEMA_VERSION = 3
+# 4: thumbnails render on demand (pictures.py) instead of an eager <id>.thumb.jpg, so new photo
+# rows leave the `thumb` column NULL. The column and shape are unchanged; the bump marks that a
+# database written here is newer, so an older release refuses it rather than misread the photos.
+# 5 (additive): a photo entry may carry a video — a Live Photo / clip. `video` is the video file's
+# relative path (NULL for a plain photo); for a video-only entry `file` is the video itself and
+# `content_type` a video/* type. `video_content_type` and `duration` describe it. The columns are
+# added to `photos` (ALTER TABLE ADD COLUMN on an older database); an older release refuses a v5
+# database rather than misread a video entry as an image.
+SCHEMA_VERSION = 5
 
 # Record fields (shared by `records` and `history`).
 RECORD_COLUMNS = (
@@ -107,6 +117,9 @@ PHOTOS = Table(
         integer("size", "INTEGER NOT NULL"),
         integer("width"),
         integer("height"),
+        text("video").added(5),  # the video file's relative path (NULL for a plain photo)
+        text("video_content_type").added(5),  # video/quicktime or video/mp4
+        real("duration").added(5),  # the video's length in seconds
     ),
     since=2,
 )

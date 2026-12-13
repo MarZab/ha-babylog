@@ -7,6 +7,9 @@ import { css, html, nothing, type TemplateResult } from "lit";
 
 import "../kit/ha/button.js";
 import { baseStyles, C, errMsg, JuniorTab, spinner } from "./common.js";
+import type { EntryRequest } from "./entry-open.js";
+import "./entry-sheet.js";
+import type { JuniorEntrySheet } from "./entry-sheet.js";
 import "./journal.js";
 import type { EntriesPage, Entry, EntryKind } from "./types.js";
 
@@ -30,10 +33,15 @@ export class JournalTab extends JuniorTab {
   _moreError: string | null = null;
   _loading = false;
   _observer?: IntersectionObserver;
+  _sheetEl: JuniorEntrySheet = document.createElement("junior-entry-sheet");
 
   constructor() {
     super();
     this.addEventListener("journal-changed", () => this.refresh());
+    this.addEventListener("entry-edit", (ev) => {
+      this._sheetEl.ctx = this.ctx;
+      this._sheetEl.open((ev as CustomEvent<EntryRequest>).detail);
+    });
   }
 
   disconnectedCallback(): void {
@@ -142,6 +150,7 @@ export class JournalTab extends JuniorTab {
 
   render() {
     if (!this.ctx) return nothing;
+    this._sheetEl.ctx = this.ctx;
     const empty = this._entries
       ? FILTER === "all"
         ? "Nothing logged yet. Add the first entry above, or log in the Junior app."
@@ -158,7 +167,7 @@ export class JournalTab extends JuniorTab {
       </div>
       <junior-journal .ctx=${this.ctx} .options=${{ add: true, groups: true, link: true, empty }} .entries=${this._entries ?? []}></junior-journal>
       <div class="foot">${this._foot()}</div>
-    </div>`;
+    </div>${this._sheetEl}`;
   }
 
   static styles = [

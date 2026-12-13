@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setTimeZone } from "../../src/babylog/common.js";
 import "../../src/babylog/journal.js";
+import type { EntryRequest } from "../../src/babylog/entry-open.js";
 import type { JournalOptions, JuniorJournal } from "../../src/babylog/journal.js";
 import type { Entry } from "../../src/babylog/types.js";
 import { mount, settle } from "../kit/fake-hass.js";
@@ -82,20 +83,14 @@ describe("junior-journal", () => {
     expect(changed).toHaveBeenCalledOnce();
   });
 
-  it("adds a bottle with its amount, now on today", async () => {
+  it("opens the entry sheet to add a bottle (its chip), writing nothing itself", async () => {
     const el = await journal({ add: true, day: "2026-12-02" }, []);
+    let req: EntryRequest | null = null;
+    el.addEventListener("entry-edit", (e) => (req = (e as CustomEvent<EntryRequest>).detail));
     $<HTMLButtonElement>(el, '.chip[data-kind="bottle"]')!.click();
     await el.updateComplete;
-    expect(text($(el, ".ftitle"))).toContain("New bottle");
-    const amount = $<HTMLElement & { value: string }>(el, ".amount wa-input")!;
-    amount.value = "120";
-    amount.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    $(el, ".save")!.click();
-    await settle(el);
-    expect(callsOf(ctx, "babylog/entry/add")).toEqual([
-      { baby_id: "b1", kind: "bottle", at: "2026-12-02T15:00", end: null, text: null, amount_ml: 120 },
-    ]);
-    expect($(el, ".entry-form")).toBeNull();
+    expect(req).toMatchObject({ kind: "bottle", mode: "add", day: "2026-12-02" });
+    expect(callsOf(ctx, "babylog/entry/add")).toEqual([]); // the sheet does the write
   });
 
   it("hides the breast feed when the baby is not breastfed", async () => {
@@ -106,23 +101,14 @@ describe("junior-journal", () => {
     expect($$(el, ".chip").map(text)).toEqual(["Sleep", "Bottle", "Diaper", "Photo"]);
   });
 
-  it("edits a sleep: a duration moves its end", async () => {
+  it("opens the entry sheet to edit an entry (its Edit button)", async () => {
     const el = await journal({ link: false });
+    let req: EntryRequest | null = null;
+    el.addEventListener("entry-edit", (e) => (req = (e as CustomEvent<EntryRequest>).detail));
     $<HTMLElement>(el, "li.kind-sleep .edit")!.click();
     await el.updateComplete;
-    const [at, end] = $$<HTMLElement & { value: string }>(el, ".when wa-input");
-    expect([at.value, end.value]).toEqual(["2026-12-02T12:00", "2026-12-02T13:30"]);
-    const dur = $<HTMLElement & { value: string }>(el, ".dur wa-input")!;
-    expect(dur.value).toBe("1h 30m");
-    dur.value = "2h";
-    dur.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    await el.updateComplete;
-    expect(end.value).toBe("2026-12-02T14:00");
-    $(el, ".save")!.click();
-    await settle(el);
-    expect(callsOf(ctx, "babylog/entry/update")).toEqual([
-      { baby_id: "b1", entry_id: "s1", at: "2026-12-02T12:00", end: "2026-12-02T14:00", text: null },
-    ]);
+    expect(req).toMatchObject({ kind: "sleep", mode: "edit" });
+    expect(req!.entry?.id).toBe("s1");
   });
 
   it("deletes after asking, and says when the entry is gone", async () => {

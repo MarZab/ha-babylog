@@ -9,6 +9,7 @@ import {
 } from "../../src/babylog/quicklog.js";
 
 const FEED = ["bottle", "feeding"];
+import type { EntryRequest } from "../../src/babylog/entry-open.js";
 import type { DayData, Entry } from "../../src/babylog/types.js";
 import { mount, settle } from "../kit/fake-hass.js";
 import { $, $$, callsOf, fakeCtx, text, type TestCtx } from "./ctx.js";
@@ -153,37 +154,27 @@ describe("junior-quicklog buttons", () => {
     expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "S", end: null });
   });
 
-  it("stops a running feed through the amount sheet (most-common preselected)", async () => {
-    const amounts = { "babylog/entries": () => ({ entries: [entry({ amount_ml: 120 }), entry({ amount_ml: 120 }), entry({ amount_ml: 150 })] }) };
-    const el = await ql([entry({ id: "F", kind: "bottle", end: null })], amounts);
+  it("opens the entry sheet to stop a running feed (nothing written here)", async () => {
+    const el = await ql([entry({ id: "F", kind: "bottle", end: null })]);
     expect(labels(el)[0]).toBe("Stop feeding");
 
+    let req: EntryRequest | null = null;
+    el.addEventListener("entry-edit", (e) => (req = (e as CustomEvent<EntryRequest>).detail));
     $<HTMLButtonElement>(el, ".ql.feed")!.click();
     await settle(el);
-    expect(text($(el, ".sheet h3"))).toBe("How much did he eat?");
-    expect(callsOf(ctx, "babylog/entry/update")).toEqual([]); // nothing written until Save/Skip
-    expect(text($(el, ".amt .num"))).toContain("120"); // the 30-day mode
-    expect($$(el, ".pick").map(text)).toEqual(["120", "150"]);
-
-    $<HTMLButtonElement>(el, ".save")!.click();
-    await settle(el);
-    const upd = callsOf(ctx, "babylog/entry/update")[0];
-    expect(upd).toMatchObject({ entry_id: "F", amount_ml: 120 });
-    expect(upd.end).toMatch(/^2026-12-02T15:00/);
-    expect(upd.at).toBeUndefined(); // started long ago: no backdate
+    expect(req).toMatchObject({ kind: "bottle", mode: "edit", quick: true, endNow: true, title: "How much did he eat?" });
+    expect(req!.entry?.id).toBe("F");
+    expect(callsOf(ctx, "babylog/entry/update")).toEqual([]); // the sheet does the write when saved
   });
 
-  it("adds the backdate slider when the feed was just started", async () => {
-    const el = await ql([entry({ id: "F", kind: "bottle", end: null, at: "2026-12-02T14:59:00+00:00" })]);
-    $<HTMLButtonElement>(el, ".ql.feed")!.click();
+  it("opens the sheet for a just-started sleep (to adjust or undo a mis-tap)", async () => {
+    const el = await ql([entry({ id: "S", kind: "sleep", end: null, at: "2026-12-02T14:59:00+00:00" })]);
+    let req: EntryRequest | null = null;
+    el.addEventListener("entry-edit", (e) => (req = (e as CustomEvent<EntryRequest>).detail));
+    $<HTMLButtonElement>(el, ".ql.sleep")!.click();
     await settle(el);
-    expect($(el, ".slider input[type=range]")).not.toBeNull();
-
-    $<HTMLButtonElement>(el, ".save")!.click();
-    await settle(el);
-    const upd = callsOf(ctx, "babylog/entry/update")[0];
-    expect(upd.end).toMatch(/^2026-12-02T15:00/);
-    expect(upd.at).toMatch(/^2026-12-02T14:59/); // ends now, starts a minute back
+    expect(req).toMatchObject({ kind: "sleep", mode: "edit", quick: true, endNow: true });
+    expect(callsOf(ctx, "babylog/entry/update")).toEqual([]); // not stopped until the sheet saves
   });
 
   it("stops a long-running sleep straight away, no sheet", async () => {
@@ -232,15 +223,5 @@ describe("junior-quicklog buttons", () => {
     $<HTMLButtonElement>(el, ".ql.sleep")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/update")[0]).toMatchObject({ entry_id: "N" });
-  });
-
-  it("closing the sheet writes nothing", async () => {
-    const el = await ql([entry({ id: "F", kind: "bottle", end: null })]);
-    $<HTMLButtonElement>(el, ".ql.feed")!.click();
-    await settle(el);
-    $<HTMLElement>(el, ".scrim")!.click();
-    await settle(el);
-    expect($(el, ".sheet")).toBeNull();
-    expect(callsOf(ctx, "babylog/entry/update")).toEqual([]);
   });
 });
