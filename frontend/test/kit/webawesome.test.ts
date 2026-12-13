@@ -10,6 +10,7 @@ import "@home-assistant/webawesome/dist/components/checkbox/checkbox.js";
 import { describe, expect, it } from "vitest";
 
 import {
+  IDEMPOTENT_DEFINE,
   inside,
   leftoverNames,
   renamer,
@@ -157,6 +158,55 @@ describe("the build's last check", () => {
       'x.dispatchEvent(new CustomEvent("wa-show"))',
     ].join("\n");
     expect(left(code)).toEqual([]);
+  });
+});
+
+describe("the build's idempotent registration", () => {
+  // A registry that throws on a duplicate define, as the browser's does.
+  class FakeRegistry {
+    private readonly map = new Map<string, unknown>();
+    get(name: string): unknown {
+      return this.map.get(name);
+    }
+    define(name: string, ctor: unknown): void {
+      if (this.map.has(name)) throw new Error(`"${name}" has already been used with this registry`);
+      this.map.set(name, ctor);
+    }
+  }
+  // Run the intro against a registry of our own: the shim reads globalThis.customElements, and a
+  // `globalThis` parameter shadows the real global inside the Function, so nothing global changes.
+  const install = (r: FakeRegistry): void => {
+    new Function("globalThis", IDEMPOTENT_DEFINE)({ customElements: r });
+  };
+
+  it("makes a second define of a renamed tag a no-op, the first definition winning", () => {
+    const r = new FakeRegistry();
+    install(r);
+    const First = class {};
+    r.define("agenda-wa-spinner", First);
+    expect(() => r.define("agenda-wa-spinner", class {})).not.toThrow();
+    expect(r.get("agenda-wa-spinner")).toBe(First);
+    r.define("agenda-ha-button", First);
+    expect(() => r.define("agenda-ha-button", class {})).not.toThrow();
+  });
+
+  it("still throws for a plain tag, so Home Assistant's own elements are left alone", () => {
+    const r = new FakeRegistry();
+    install(r);
+    r.define("wa-spinner", class {});
+    expect(() => r.define("wa-spinner", class {})).toThrow();
+    r.define("my-plain-card", class {});
+    expect(() => r.define("my-plain-card", class {})).toThrow();
+  });
+
+  it("installs once however many chunks carry it", () => {
+    const r = new FakeRegistry();
+    install(r);
+    install(r); // a second chunk's intro: a no-op (the marker is already set)
+    const First = class {};
+    r.define("agenda-wa-spinner", First);
+    expect(() => r.define("agenda-wa-spinner", class {})).not.toThrow();
+    expect(r.get("agenda-wa-spinner")).toBe(First);
   });
 });
 

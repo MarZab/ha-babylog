@@ -438,6 +438,8 @@ FEATURE_USES = {
     "http": _kit_import("http"),
     "connection": _kit_import("connection", "coordinator"),
     "cards": _kit_import("cards", "frontend") + r"|from\s+\S*kit/kit-card",
+    "imaging": _kit_import("imaging", "variants"),
+    "video": _kit_import("video", "variants"),
     "dev": r"(from|import)\s+(devha|devenv)\b",
     "next_ha": r"(?!)",
 }
@@ -478,7 +480,14 @@ def features_wanted() -> tuple[list[str], list[str]] | None:
     wanted = sorted(set(wanted))
     unknown = sorted(set(wanted) - set(FEATURE_USES))
     if unknown:
-        raise TaskError(f"unknown features in kit.toml: {unknown} (see FEATURE_USES)")
+        # A feature newer than this installed kit.py: do not block the update that brings the
+        # kit.py which knows it. Pass it to copier, which checks it against the template being
+        # updated to (a real typo fails there, naming the valid choices).
+        print(
+            f"warning: kit.toml features not known to the installed kit ({unknown}); passing "
+            "them to copier, which checks them against the template being updated to",
+            file=sys.stderr,
+        )
     answers = Path(".copier-answers.yml").read_text(encoding="utf-8")
     now = [f for f in FEATURE_USES if f == "panel" and "\npanel: true" in answers]
     block = answers.split("\nfeatures:", 1)[1] if "\nfeatures:" in answers else ""
@@ -493,7 +502,8 @@ def still_used(features: list[str]) -> dict[str, list[str]]:
     used: dict[str, list[str]] = {}
     files = own_files()
     for feature in features:
-        pattern = re.compile(FEATURE_USES[feature])
+        # an unknown (newer) feature has no usage pattern here; (?!) never matches
+        pattern = re.compile(FEATURE_USES.get(feature, r"(?!)"))
         hits = [
             path.as_posix()
             for path in files

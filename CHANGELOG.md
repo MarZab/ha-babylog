@@ -2,6 +2,16 @@
 
 All notable changes to Junior Baby Log are listed here. Versions follow [Semantic Versioning](https://semver.org/); pre-releases use Home Assistant's style (`1.0.0b1`, `1.0.0rc1`). `mise run release` releases a version; its section here becomes the GitHub release text.
 
+## 0.7.0
+
+- **iPhone photos and videos**: HEIC photos and multi-picture (MPO) JPEGs from iPhones now upload
+  and show, and a log entry can hold a video or a Live Photo (uploaded up to 200 MB). An upload
+  that is too large or the wrong kind now fails with a clear message instead of a generic error.
+- **One entry sheet**: adding, editing and deleting a log entry now use a single sheet in the
+  panel.
+- Built on ha-integration-kit v2026.12.2.1 (Home Assistant 2026.12.2); pictures and video go
+  through the kit's shared imaging and video pipeline, rendered to size and cached.
+
 ## 0.6.0
 
 - **Quick log on the Day tab**: big Start/Stop buttons for what you log most — feeding (a bottle,

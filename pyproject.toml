@@ -36,6 +36,7 @@ test = [
   "ha-ffmpeg==3.2.2",
   "mutagen==1.48.1",
   "aiohasupervisor==0.11.0",  # since 2026.12 assist_pipeline imports hassio
+  "pillow-heif==1.8.1",  # manifest.json requirement (HEIC; opener registered in pictures.py)
   # Type checks need Home Assistant installed.
   "mypy>=1.18",
 ]

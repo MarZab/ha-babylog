@@ -46,6 +46,11 @@ export interface HomeAssistant {
   };
   config: { time_zone: string; [key: string]: unknown };
   themes?: { darkMode?: boolean; [key: string]: unknown };
+  /** The live websocket connection. "ready" fires on the first connect and on every reconnect. */
+  connection?: {
+    addEventListener(event: string, listener: () => void): void;
+    removeEventListener(event: string, listener: () => void): void;
+  };
   callWS<T = unknown>(msg: WsMessage): Promise<T>;
   callService(domain: string, service: string, data?: Record<string, unknown>): Promise<unknown>;
 }

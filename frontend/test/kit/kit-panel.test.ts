@@ -90,6 +90,22 @@ describe("KitPanel", () => {
     expect(el.shadowRoot!.querySelector(".error")).toBeNull();
   });
 
+  it("reloads and clears a stale error when the connection comes back", async () => {
+    let value = 1;
+    const hass = fakeHass({ "kit_test/get": () => ({ value: value++ }) });
+    const el = await mount<KitTestPanel>("kit-test-panel", { hass });
+    await settle(el);
+    expect(el.loads).toBe(1);
+    el.showError("gone while away"); // an error left by a call that failed during the drop
+    await el.updateComplete;
+
+    hass.emit("ready"); // the connection is back
+    await settle(el);
+    expect(el.loads).toBe(2); // reloaded
+    expect(el.shadowRoot!.querySelector(".error")).toBeNull(); // the stale error is cleared
+    expect(el.shadowRoot!.getElementById("value")!.textContent).toBe("2");
+  });
+
   it("knows the user's language and time zone", async () => {
     const hass = fakeHass({ "kit_test/get": () => ({ value: 1 }) }, {
       config: { time_zone: "Europe/Ljubljana" },
@@ -135,5 +151,7 @@ describe("KitPanel", () => {
     expect(errorText({ code: "not_found", message: "b" })).toBe("b");
     expect(errorText({ code: "not_found" })).toBe("not_found");
     expect(errorText("c")).toBe("c");
+    expect(errorText({})).toBe("Unknown error"); // never the useless "[object Object]"
+    expect(errorText(null)).toBe("Unknown error");
   });
 });

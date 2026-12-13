@@ -17,21 +17,18 @@
 // After every write it fires `journal-changed` so the Day tab reloads; the button state is read back
 // from the reloaded `day`. Times are Home Assistant's local time (sent without a zone, as the journal).
 
-import { mdiBabyBottleOutline, mdiClose, mdiEmoticonPoopOutline, mdiTrashCanOutline, mdiWater, mdiWeatherNight } from "@mdi/js";
+import { mdiBabyBottleOutline, mdiEmoticonPoopOutline, mdiTrashCanOutline, mdiWater, mdiWeatherNight } from "@mdi/js";
 import { css, html, LitElement, nothing, type PropertyValues, type SVGTemplateResult, svg, type TemplateResult } from "lit";
 
 import "../kit/ha/button.js";
 import { local } from "./journal.js";
+import { openEntry } from "./entry-open.js";
 import { baseStyles, errMsg, HA, hm, pad } from "./common.js";
 import type { Ctx, DayData, Entry } from "./types.js";
 
-const SESSION_WINDOW_MS = 2 * 60 * 1000; // "just started": the backdate slider shows under this
+const SESSION_WINDOW_MS = 2 * 60 * 1000; // "just started": the quick stop sheet lets you adjust the start
 const CONTINUE_WINDOW_MS = 60 * 1000; // start within this of stopping a feed/sleep continues it
 const DIAPER_WINDOW_MS = 10 * 60 * 1000; // a diaper this recent is the one Clear/Add act on
-const DEFAULT_AMOUNT = 120; // when there is no history yet
-const AMOUNT_STEP = 10;
-const AMOUNT_MAX = 2000;
-const SLIDER_MAX_MIN = 30; // the backdate slider's far end
 const TOAST_MS = 6000;
 
 const FEED_KINDS = ["bottle", "feeding"];
@@ -116,36 +113,15 @@ const KIND_ICON: Record<string, string> = { feed: mdiBabyBottleOutline, sleep: m
 
 // MARK: element
 
-interface FeedSheet {
-  kind: "feed";
-  entry: Entry;
-  amount: number;
-  slider: boolean;
-  back: number; // the backdate slider's minutes (start = now − back)
-  saving: boolean;
-  error: string | null;
-}
-interface SleepSheet {
-  kind: "sleep";
-  entry: Entry;
-  slider: true;
-  back: number;
-  saving: boolean;
-  error: string | null;
-}
-type Sheet = FeedSheet | SleepSheet;
-
 export class JuniorQuicklog extends LitElement {
   static properties = { ctx: { attribute: false }, day: { attribute: false } };
 
   declare ctx?: Ctx;
   declare day?: DayData;
 
-  _sheet: Sheet | null = null;
   _toast: { text: string; undo: () => void } | null = null;
   _busy: string | null = null; // which button is writing ("feed" | "sleep" | "wet" | "poopy")
   _error: string | null = null;
-  _amounts: number[] | null = null; // bottle amounts over 30 days, fetched lazily for the sheet
   // A sleep still running from before today (a night sleep) isn't in today's entries; found once via
   // the forecast's `asleep` flag, keyed by baby+date so it is not reused across days.
   _overnight: { key: string; entry: Entry | null } | null = null;
@@ -153,7 +129,6 @@ export class JuniorQuicklog extends LitElement {
   _tick = 0; // bumped every second while a session is running, to redraw the live timer
   _timer?: ReturnType<typeof setInterval>;
   _toastTimer?: ReturnType<typeof setTimeout>;
-  _drag: { startY: number; startVal: number } | null = null;
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
@@ -258,8 +233,16 @@ export class JuniorQuicklog extends LitElement {
 
   _feedTap(): void {
     const feed = this._runningFeed;
-    if (feed) void this._openFeedSheet(feed);
-    else void this._run("feed", () => this._startOrContinue(FEED_KINDS, "bottle"));
+    if (!feed) {
+      void this._run("feed", () => this._startOrContinue(FEED_KINDS, "bottle"));
+      return;
+    }
+    const bottle = feed.kind === "bottle";
+    openEntry(this, {
+      kind: feed.kind, mode: "edit", entry: feed, quick: true, endNow: true,
+      title: bottle ? "How much did he eat?" : undefined,
+      subtitle: `${bottle ? "Bottle" : "Breast"} · started ${this._clock(feed.at)}`,
+    });
   }
 
   _sleepTap(): void {
@@ -267,8 +250,8 @@ export class JuniorQuicklog extends LitElement {
     if (!sleep) {
       void this._run("sleep", () => this._startOrContinue(["sleep"], "sleep"));
     } else if (justStarted(sleep, Date.now())) {
-      this._sheet = { kind: "sleep", entry: sleep, slider: true, back: this._elapsedMin(sleep), saving: false, error: null };
-      this.requestUpdate();
+      // Just started: open the sheet so a mis-tap can be adjusted or deleted.
+      openEntry(this, { kind: "sleep", mode: "edit", entry: sleep, quick: true, endNow: true, subtitle: `Started ${this._clock(sleep.at)}` });
     } else {
       void this._run("sleep", () => this.ctx!.ws("babylog/entry/update", { entry_id: sleep.id, end: this._nowLocal() }));
     }
@@ -281,71 +264,6 @@ export class JuniorQuicklog extends LitElement {
     return stopped
       ? this.ctx!.ws("babylog/entry/update", { entry_id: stopped.id, end: null })
       : this.ctx!.ws("babylog/entry/add", { kind: newKind });
-  }
-
-  _elapsedMin(entry: Entry): number {
-    return Math.max(0, Math.min(SLIDER_MAX_MIN, Math.round((Date.now() - ms(entry.at)) / 60000)));
-  }
-
-  async _openFeedSheet(feed: Entry): Promise<void> {
-    const slider = justStarted(feed, Date.now()) && feed.kind === "bottle";
-    this._sheet = {
-      kind: "feed", entry: feed, amount: DEFAULT_AMOUNT, slider, back: slider ? this._elapsedMin(feed) : 0, saving: false, error: null,
-    };
-    this.requestUpdate();
-    await this._loadAmounts();
-    if (this._sheet?.kind === "feed" && this._amounts?.length) {
-      this._sheet.amount = mode(this._amounts) ?? DEFAULT_AMOUNT;
-      this.requestUpdate();
-    }
-  }
-
-  async _loadAmounts(): Promise<void> {
-    if (this._amounts) return;
-    try {
-      const res = await this.ctx!.ws<{ entries: Entry[] }>("babylog/entries", { kinds: ["bottle"], limit: 200 });
-      const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
-      this._amounts = res.entries.filter((e) => e.amount_ml != null && ms(e.at) >= cutoff).map((e) => e.amount_ml as number);
-    } catch {
-      this._amounts = [];
-    }
-  }
-
-  async _saveFeed(withAmount: boolean): Promise<void> {
-    const s = this._sheet;
-    if (s?.kind !== "feed" || s.saving) return;
-    s.saving = true;
-    s.error = null;
-    this.requestUpdate();
-    const data: Record<string, unknown> = { entry_id: s.entry.id, end: this._nowLocal() };
-    if (withAmount) data.amount_ml = s.amount;
-    if (s.slider) data.at = this._nowLocal(-s.back * 60000);
-    try {
-      await this.ctx!.ws("babylog/entry/update", data);
-      this._sheet = null;
-      this._changed();
-    } catch (err) {
-      s.saving = false;
-      s.error = errMsg(err);
-    }
-    this.requestUpdate();
-  }
-
-  async _stopSleep(): Promise<void> {
-    const s = this._sheet;
-    if (s?.kind !== "sleep" || s.saving) return;
-    s.saving = true;
-    s.error = null;
-    this.requestUpdate();
-    try {
-      await this.ctx!.ws("babylog/entry/update", { entry_id: s.entry.id, end: this._nowLocal(), at: this._nowLocal(-s.back * 60000) });
-      this._sheet = null;
-      this._changed();
-    } catch (err) {
-      s.saving = false;
-      s.error = errMsg(err);
-    }
-    this.requestUpdate();
   }
 
   _diaperTap(which: "wet" | "poopy"): void {
@@ -394,36 +312,6 @@ export class JuniorQuicklog extends LitElement {
     t?.undo();
   }
 
-  // MARK: the amount field (drag ±10)
-
-  _amount(delta: number): void {
-    if (this._sheet?.kind !== "feed") return;
-    this._sheet.amount = Math.max(0, Math.min(AMOUNT_MAX, this._sheet.amount + delta));
-    this.requestUpdate();
-  }
-  _amountTo(value: number): void {
-    if (this._sheet?.kind !== "feed") return;
-    this._sheet.amount = Math.max(0, Math.min(AMOUNT_MAX, value));
-    this.requestUpdate();
-  }
-  _dragStart(ev: PointerEvent): void {
-    if (this._sheet?.kind !== "feed") return;
-    (ev.target as HTMLElement).setPointerCapture(ev.pointerId);
-    this._drag = { startY: ev.clientY, startVal: this._sheet.amount };
-  }
-  _dragMove(ev: PointerEvent): void {
-    if (!this._drag || this._sheet?.kind !== "feed") return;
-    const steps = Math.round((this._drag.startY - ev.clientY) / 8); // up = more
-    this._amountTo(this._drag.startVal + steps * AMOUNT_STEP);
-  }
-  _dragEnd(): void {
-    this._drag = null;
-  }
-  _amountKey(ev: KeyboardEvent): void {
-    if (ev.key === "ArrowUp") (ev.preventDefault(), this._amount(AMOUNT_STEP));
-    else if (ev.key === "ArrowDown") (ev.preventDefault(), this._amount(-AMOUNT_STEP));
-  }
-
   // MARK: render
 
   render(): TemplateResult | typeof nothing {
@@ -433,7 +321,6 @@ export class JuniorQuicklog extends LitElement {
       <div class="head"><h2>Quick log</h2></div>
       <div class="grid">${this._feedBtn()}${this._sleepBtn()}${this._diaperBtn("wet")}${this._diaperBtn("poopy")}</div>
       ${this._error ? html`<div class="err">${this._error}</div>` : nothing}
-      ${this._sheet ? this._sheetHtml(this._sheet) : nothing}
       ${this._toast ? this._toastHtml(this._toast) : nothing}
     `;
   }
@@ -482,63 +369,8 @@ export class JuniorQuicklog extends LitElement {
     return this._btn(cls, { label: `Clear ${name}`, sub: `undo ${when} diaper`, variant: "ghost", tag: which, onClick: () => this._diaperTap(which) });
   }
 
-  _sheetHtml(s: Sheet): TemplateResult {
-    const entry = s.entry;
-    const started = this._clock(entry.at);
-    const sub = s.kind === "feed" ? (s.slider ? "Bottle · started just now" : `Bottle · started ${started}`) : `Sleep · started ${started}`;
-    return html`
-      <div class="scrim" @click=${() => this._set({ _sheet: null })}></div>
-      <div class="sheet" role="dialog" aria-modal="true">
-        <div class="shead"><h3>${s.kind === "feed" ? "How much did he eat?" : "How long did he sleep?"}</h3>
-          <button class="x" aria-label="Close" @click=${() => this._set({ _sheet: null })}>${icon(mdiClose)}</button></div>
-        <p class="ssub">${sub}</p>
-        ${s.kind === "feed" ? this._amountHtml(s) : nothing}
-        ${s.slider ? this._sliderHtml(s) : nothing}
-        ${s.error ? html`<div class="err">${s.error}</div>` : nothing}
-        <div class="acts">
-          ${s.kind === "feed"
-            ? html`<ha-button class="btn" appearance="outlined" ?disabled=${s.saving} @click=${() => void this._saveFeed(false)}>Skip</ha-button>
-                <ha-button class="btn primary save" ?loading=${s.saving} @click=${() => void this._saveFeed(true)}>Save feed</ha-button>`
-            : html`<ha-button class="btn" appearance="outlined" ?disabled=${s.saving} @click=${() => this._set({ _sheet: null })}>Cancel</ha-button>
-                <ha-button class="btn primary save" ?loading=${s.saving} @click=${() => void this._stopSleep()}>Stop sleep</ha-button>`}
-        </div>
-      </div>`;
-  }
-
-  _amountHtml(s: FeedSheet): TemplateResult {
-    const picks = this._amounts?.length ? topValues(this._amounts, 4) : [];
-    return html`
-      <div class="amt">
-        <button class="step" aria-label="Less" @click=${() => this._amount(-AMOUNT_STEP)}>▾</button>
-        <span class="num" role="spinbutton" tabindex="0" aria-label="Amount in millilitres" aria-valuenow=${s.amount}
-          @pointerdown=${(e: PointerEvent) => this._dragStart(e)} @pointermove=${(e: PointerEvent) => this._dragMove(e)}
-          @pointerup=${() => this._dragEnd()} @pointercancel=${() => this._dragEnd()} @keydown=${(e: KeyboardEvent) => this._amountKey(e)}
-        >${s.amount}<small>mL</small></span>
-        <button class="step" aria-label="More" @click=${() => this._amount(AMOUNT_STEP)}>▴</button>
-      </div>
-      ${picks.length ? html`<div class="picks">${picks.map((v) => html`<button class="pick${v === s.amount ? " on" : ""}" @click=${() => this._amountTo(v)}>${v}</button>`)}</div>` : nothing}`;
-  }
-
-  _sliderHtml(s: Sheet): TemplateResult {
-    const startAt = this._clock(new Date(Date.now() - s.back * 60000).toISOString());
-    return html`<div class="slider">
-      <div class="slabel"><span>How long did it last?</span><b>${s.back} min · started ${startAt}</b></div>
-      <input type="range" min="0" max=${SLIDER_MAX_MIN} step="1" .value=${String(s.back)} aria-label="Minutes ago it started"
-        @input=${(e: Event) => this._setBack(Number((e.target as HTMLInputElement).value))} />
-      <div class="srange"><small>now</small><small>${SLIDER_MAX_MIN} min ago</small></div>
-    </div>`;
-  }
-  _setBack(min: number): void {
-    if (this._sheet) ((this._sheet.back = min), this.requestUpdate());
-  }
-
   _toastHtml(t: { text: string }): TemplateResult {
     return html`<div class="toast"><span>${t.text}</span><button @click=${() => this._undo()}>Undo</button></div>`;
-  }
-
-  _set(patch: Record<string, unknown>): void {
-    Object.assign(this, patch);
-    this.requestUpdate();
   }
 
   static styles = [
@@ -685,147 +517,6 @@ export class JuniorQuicklog extends LitElement {
         color: var(--error-color, #db4437);
         font-size: 13px;
         margin-top: 8px;
-      }
-      /* bottom sheet */
-      .scrim {
-        position: fixed;
-        inset: 0;
-        z-index: 8;
-        background: rgba(0, 0, 0, 0.34);
-      }
-      .sheet {
-        position: fixed;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        z-index: 9;
-        margin: 0 auto;
-        max-width: 460px;
-        background: var(--card-background-color);
-        border-top-left-radius: 22px;
-        border-top-right-radius: 22px;
-        box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.22);
-        padding: 18px 20px 24px;
-      }
-      .shead {
-        display: flex;
-        align-items: center;
-      }
-      .shead h3 {
-        flex: 1;
-        margin: 0;
-        font-size: 18px;
-        font-weight: 600;
-      }
-      .shead .x {
-        border: 0;
-        background: none;
-        cursor: pointer;
-        color: var(--secondary-text-color);
-        padding: 4px;
-      }
-      .shead .x svg {
-        width: 22px;
-        height: 22px;
-        fill: currentColor;
-      }
-      .ssub {
-        margin: 2px 0 16px;
-        font-size: 13px;
-        color: var(--secondary-text-color);
-      }
-      .amt {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 14px;
-        background: var(--secondary-background-color);
-        border-radius: 12px;
-        padding: 12px 16px;
-      }
-      .amt .step {
-        border: 0;
-        background: none;
-        cursor: pointer;
-        font-size: 22px;
-        color: var(--secondary-text-color);
-        line-height: 1;
-        padding: 6px 10px;
-      }
-      .amt .num {
-        font-size: 36px;
-        font-weight: 700;
-        cursor: ns-resize;
-        touch-action: none;
-        user-select: none;
-        min-width: 120px;
-        text-align: center;
-        outline: none;
-      }
-      .amt .num small {
-        font-size: 15px;
-        font-weight: 500;
-        color: var(--secondary-text-color);
-        margin-left: 6px;
-      }
-      .amt .num:focus-visible {
-        box-shadow: 0 0 0 2px var(--primary-color);
-        border-radius: 8px;
-      }
-      .picks {
-        display: flex;
-        gap: 8px;
-        margin-top: 12px;
-        flex-wrap: wrap;
-      }
-      .pick {
-        border: 1px solid var(--divider-color);
-        background: var(--card-background-color);
-        color: var(--primary-text-color);
-        border-radius: 999px;
-        padding: 7px 16px;
-        font: inherit;
-        font-size: 15px;
-        cursor: pointer;
-      }
-      .pick.on {
-        border-color: var(--c-bottle);
-        background: color-mix(in srgb, var(--c-bottle) 16%, var(--card-background-color));
-        font-weight: 600;
-      }
-      .slider {
-        margin-top: 16px;
-      }
-      .slider .slabel {
-        display: flex;
-        justify-content: space-between;
-        align-items: baseline;
-        font-size: 13px;
-      }
-      .slider .slabel span {
-        color: var(--secondary-text-color);
-      }
-      .slider input[type="range"] {
-        width: 100%;
-        margin: 12px 0 2px;
-        accent-color: var(--c-bottle);
-      }
-      .srange {
-        display: flex;
-        justify-content: space-between;
-      }
-      .srange small {
-        font-size: 11px;
-        color: var(--secondary-text-color);
-      }
-      .acts {
-        display: flex;
-        gap: 10px;
-        margin-top: 20px;
-      }
-      .acts .btn {
-        flex: 1;
-        --ha-button-height: 46px;
       }
       /* toast */
       .toast {

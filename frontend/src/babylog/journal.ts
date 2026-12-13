@@ -27,6 +27,7 @@ import { clock, dateOf, diffDays, minutesOf } from "../kit/dates.js";
 import { valueOf } from "../kit/fields.js";
 import "../kit/ha/button.js";
 import { baseStyles, C, day, dayOfMonth, errMsg, HA, hm, spinner, timeOf } from "./common.js";
+import { openEntry } from "./entry-open.js";
 import type { Ctx, Entry, EntryKind } from "./types.js";
 
 export const KINDS: Record<EntryKind, { label: string; color: string; session?: boolean }> = {
@@ -113,6 +114,24 @@ export function payload(f: EntryForm): Record<string, unknown> {
   return data;
 }
 
+/** Upload one photo (POST /api/babylog/photo); returns an error line or null on success. Shared by
+ * the journal's add box and the entry sheet. */
+export async function uploadPhoto(ctx: Ctx, file: File, opts: { caption?: string; defaultAt: string }): Promise<string | null> {
+  const q = new URLSearchParams({ baby_id: ctx.babyId ?? "", default_at: opts.defaultAt });
+  if (opts.caption) q.set("caption", opts.caption);
+  try {
+    const res = await ctx.hass.fetchWithAuth!(`/api/babylog/photo?${q}`, {
+      method: "POST",
+      body: file,
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+    });
+    if (!res.ok) return `${file.name}: ${((await res.json().catch(() => ({}))) as { message?: string }).message ?? res.statusText}`;
+    return null;
+  } catch (err) {
+    return `${file.name}: ${errMsg(err)}`;
+  }
+}
+
 export class JuniorJournal extends LitElement {
   static properties = {
     ctx: { attribute: false },
@@ -126,17 +145,16 @@ export class JuniorJournal extends LitElement {
 
   _o: Required<Pick<JournalOptions, "add" | "groups" | "link">> & JournalOptions = { add: false, groups: false, link: true };
   _entries: Entry[] | null = null;
-  _form: EntryForm | null = null;
   _menu: string | null = null; // entry id with its actions open
   _confirm: string | null = null; // entry id asking "delete?"
   _note = ""; // the add box's note text
   _noteError: string | null = null;
+  _noteSaving = false;
   _uploading = 0;
   _busy: string | null = null;
   _rowError: { id: string; text: string } | null = null;
   _photos = new Map<string, string | null>(); // thumbnails: src, or null when it failed
-  _lightbox: { src: string | null } | null = null;
-  _focusForm = false;
+  _lightbox: { src: string | null; video?: boolean } | null = null;
 
   constructor() {
     super();
@@ -161,25 +179,20 @@ export class JuniorJournal extends LitElement {
     if (changed.has("options")) this._o = { add: false, groups: false, link: true, ...this.options };
     if (changed.has("entries")) {
       this._entries = (this.entries ?? []).map((e) => ({ kind: "comment", ...e }) as Entry);
-      if (this._form?.mode === "edit" && !this._entries.some((e) => e.id === this._form!.id)) this._form = null;
     }
   }
 
   protected updated(): void {
     this._showPhotos();
-    if (this._focusForm) {
-      this._focusForm = false;
-      const field = this.shadowRoot?.querySelector<HTMLElement & { updateComplete?: Promise<unknown> }>(".entry-form [data-focus]");
-      void Promise.resolve(field?.updateComplete).then(() => field?.focus());
-    }
   }
 
   // MARK: photos
 
-  async _signed(id: string, size: "thumb" | "full"): Promise<string> {
+  async _signed(id: string, size: "thumb" | "full" | "video"): Promise<string> {
     const key = `${id}|${size}`;
     if (!SIGNED.has(key)) {
-      const path = `/api/babylog/photo/${encodeURIComponent(id)}${size === "thumb" ? "?size=thumb" : ""}`;
+      const query = size === "full" ? "" : `?size=${size}`;
+      const path = `/api/babylog/photo/${encodeURIComponent(id)}${query}`;
       SIGNED.set(key, this.ctx!.hass.callWS<{ path: string }>({ type: "auth/sign_path", path, expires: 24 * 3600 }).then((r) => r.path));
     }
     try {
@@ -202,12 +215,13 @@ export class JuniorJournal extends LitElement {
     }
   }
 
-  async _openPhoto(id: string): Promise<void> {
-    this._lightbox = { src: null };
+  async _openPhoto(id: string, video = false): Promise<void> {
+    this._lightbox = { src: null, video };
     this.requestUpdate();
     try {
-      const src = await this._signed(id, "full");
-      if (this._lightbox) this._lightbox = { src };
+      // A video entry plays its transcoded clip (?size=video); a photo shows the full image.
+      const src = await this._signed(id, video ? "video" : "full");
+      if (this._lightbox) this._lightbox = { src, video };
     } catch {
       this._lightbox = null;
     }
@@ -215,38 +229,30 @@ export class JuniorJournal extends LitElement {
   }
 
   async _upload(files: File[]): Promise<void> {
-    const images = files.filter((f) => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name));
-    if (!images.length) {
-      this._noteError = files.length ? "Only images can be added as photos." : null;
+    const media = files.filter(
+      (f) => f.type.startsWith("image/") || f.type.startsWith("video/") || /\.(heic|heif|mov|mp4)$/i.test(f.name),
+    );
+    if (!media.length) {
+      this._noteError = files.length ? "Only images and videos can be added." : null;
       this.requestUpdate();
       return;
     }
-    this._uploading = images.length;
+    this._uploading = media.length;
     this._noteError = null;
     this.requestUpdate();
     const caption = this._note.trim();
     const errors: string[] = [];
-    for (const file of images) {
-      const q = new URLSearchParams({ baby_id: this.ctx!.babyId ?? "", default_at: this._defaultAt() });
-      if (caption) q.set("caption", caption);
-      try {
-        const res = await this.ctx!.hass.fetchWithAuth!(`/api/babylog/photo?${q}`, {
-          method: "POST",
-          body: file,
-          headers: { "Content-Type": file.type || "application/octet-stream" },
-        });
-        if (!res.ok) errors.push(`${file.name}: ${((await res.json().catch(() => ({}))) as { message?: string }).message ?? res.statusText}`);
-      } catch (err) {
-        errors.push(`${file.name}: ${errMsg(err)}`);
-      }
+    for (const file of media) {
+      const err = await uploadPhoto(this.ctx!, file, { caption, defaultAt: this._defaultAt() });
+      if (err) errors.push(err);
       this._uploading -= 1;
       this.requestUpdate();
     }
-    if (caption && errors.length < images.length) this._note = "";
+    if (caption && errors.length < media.length) this._note = "";
     this._noteError = errors.length ? errors.join(" · ") : null;
     this._uploading = 0;
     this.requestUpdate();
-    if (errors.length < images.length) this._changed();
+    if (errors.length < media.length) this._changed();
   }
 
   get _tz(): string | undefined {
@@ -275,41 +281,22 @@ export class JuniorJournal extends LitElement {
 
   // MARK: writes
 
-  async _submit(which: "note" | "entry"): Promise<void> {
-    if (which === "note") {
-      const text = this._note.trim();
-      if (!text) return;
-      this._form = { ...this._blank("comment", text), quick: true };
-    }
-    const f = this._form;
-    if (!f || f.saving) return;
-    if (f.kind === "comment" && !f.text.trim()) {
-      f.error = "The note is empty.";
-      this.requestUpdate();
-      return;
-    }
-    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(f.at)) {
-      f.error = "Pick a start date and time.";
-      this.requestUpdate();
-      return;
-    }
-    f.saving = true;
-    f.error = null;
+  /** Add the typed note straight away (a comment on the day shown). Structured kinds go through the
+   * entry sheet (the add chips). */
+  async _submitNote(): Promise<void> {
+    const text = this._note.trim();
+    if (!text || this._noteSaving) return;
+    this._noteSaving = true;
+    this._noteError = null;
     this.requestUpdate();
     try {
-      if (f.mode === "add") await this.ctx!.ws("babylog/entry/add", { kind: f.kind, ...payload(f) });
-      else await this.ctx!.ws("babylog/entry/update", { entry_id: f.id, ...payload(f) });
-      if (f.quick) this._note = "";
-      this._form = null;
+      await this.ctx!.ws("babylog/entry/add", { kind: "comment", at: this._defaultAt(), text });
+      this._note = "";
       this._changed();
     } catch (err) {
-      f.saving = false;
-      f.error = this._err(err);
-      if (f.quick) {
-        this._noteError = f.error;
-        this._form = null;
-      }
+      this._noteError = this._err(err);
     }
+    this._noteSaving = false;
     this.requestUpdate();
   }
 
@@ -330,34 +317,18 @@ export class JuniorJournal extends LitElement {
 
   // MARK: actions
 
-  _blank(kind: EntryKind, text: string): EntryForm {
-    return {
-      mode: "add", kind, at: this._defaultAt(), end: "", dur: "", text, wet: true, pooped: false, left: false, right: false,
-      amount: "", saving: false, error: null,
-    };
-  }
-
+  /** Add a structured entry of this kind: open the shared entry sheet. */
   _new(kind: EntryKind): void {
-    this._form = this._blank(kind, this._note);
-    this._note = "";
     this._menu = this._confirm = null;
-    this._focusForm = true;
-    this.requestUpdate();
+    openEntry(this, { kind, mode: "add", day: this._o.day });
   }
 
+  /** Edit an entry: open the shared entry sheet. */
   _edit(id: string): void {
     const e = this._entries?.find((x) => x.id === id);
     if (!e) return;
-    const tz = this._tz;
-    this._form = {
-      mode: "edit", id, kind: e.kind, at: local(e.at, tz), end: e.end ? local(e.end, tz) : "", text: e.text ?? "",
-      dur: e.end ? durationText(Math.round((new Date(e.end).getTime() - new Date(e.at).getTime()) / 60000)) : "",
-      wet: !!e.wet, pooped: !!e.pooped, left: !!e.left_breast, right: !!e.right_breast,
-      amount: e.amount_ml == null ? "" : String(e.amount_ml), saving: false, error: null,
-    };
     this._menu = this._confirm = null;
-    this._focusForm = true;
-    this.requestUpdate();
+    openEntry(this, { kind: e.kind, mode: "edit", entry: e });
   }
 
   _set(patch: Record<string, unknown>): void {
@@ -365,44 +336,16 @@ export class JuniorJournal extends LitElement {
     this.requestUpdate();
   }
 
-  /** A field of the entry form typed in. Duration and end stay in step: a duration sets the end,
-   * an end (or a moved start) updates the duration / end. */
-  _field(field: "at" | "end" | "dur" | "text" | "amount", value: string): void {
-    const f = this._form;
-    if (!f) return;
-    f[field] = value;
-    if (field === "dur") {
-      const min = parseDuration(f.dur);
-      if (min != null && f.at) f.end = addMinutes(f.at, min);
-    } else if (field === "end") f.dur = durationText(minutesBetween(f.at, f.end));
-    else if (field === "at" && f.end) {
-      const min = parseDuration(f.dur);
-      if (min != null) f.end = addMinutes(f.at, min);
-    }
-    this.requestUpdate();
-  }
-
-  _now(): void {
-    const f = this._form;
-    if (!f) return;
-    f.end = local(new Date(), this._tz);
-    f.dur = durationText(minutesBetween(f.at, f.end));
-    this.requestUpdate();
-  }
-
-  _onKey(ev: KeyboardEvent, which: "note" | "entry"): void {
+  _onKey(ev: KeyboardEvent): void {
     if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
       ev.preventDefault();
-      void this._submit(which);
-    } else if (ev.key === "Escape" && which === "entry") {
-      this._form = null;
-      this.requestUpdate();
+      void this._submitNote();
     }
   }
 
-  _onSubmit(ev: Event, which: "note" | "entry"): void {
+  _onSubmit(ev: Event): void {
     ev.preventDefault();
-    void this._submit(which);
+    void this._submitNote();
   }
 
   // MARK: render
@@ -452,63 +395,7 @@ export class JuniorJournal extends LitElement {
       : html`<div class="dayhead">${inner}</div>`;
   }
 
-  _entryForm(f: EntryForm): TemplateResult {
-    const k = KINDS[f.kind];
-    const dis = f.saving;
-    const toggle = (field: "left" | "right" | "wet" | "pooped", label: string) =>
-      html`<button type="button" class="toggle${f[field] ? " on" : ""}" aria-pressed=${String(!!f[field])} ?disabled=${dis}
-        @click=${() => {
-          f[field] = !f[field];
-          this.requestUpdate();
-        }}>${label}</button>`;
-    const when = (field: "at" | "end", label: string, optional = false) => html`<div class="when">
-      <span>${label}${optional
-          ? html` <ha-button class="link now" appearance="plain" size="xs" @click=${() => this._now()}>set to now</ha-button>`
-          : nothing}</span>
-      <wa-input type="datetime-local" size="s" .value=${f[field]} ?disabled=${dis} aria-label=${label}
-        @input=${(ev: Event) => this._field(field, valueOf(ev))} @change=${(ev: Event) => this._field(field, valueOf(ev))}></wa-input>
-    </div>`;
-    const text = (rows: number, placeholder: string, focus: boolean) => html`<wa-textarea class="text-field" resize="auto" rows=${rows}
-      placeholder=${placeholder} .value=${f.text} ?disabled=${dis} ?data-focus=${focus}
-      @input=${(ev: Event) => this._field("text", valueOf(ev))}></wa-textarea>`;
-    let fields: TemplateResult;
-    if (f.kind === "comment" || f.kind === "photo") {
-      fields = html`${text(2, f.kind === "photo" ? "Caption" : "Write a note…", true)}${when("at", "When")}`;
-    } else {
-      fields = html`<div class="fields">
-          ${when("at", k.session ? "Start" : "When")}
-          ${k.session
-            ? html`${when("end", "End", true)}
-                <div class="when dur"><span>Duration</span>
-                  <wa-input size="s" .value=${f.dur} placeholder="1h 20m" ?disabled=${dis} aria-label="Duration"
-                    @input=${(ev: Event) => this._field("dur", valueOf(ev))}></wa-input></div>`
-            : nothing}
-          ${f.kind === "bottle"
-            ? html`<div class="amount"><span>Amount</span>
-                <wa-input type="number" size="s" min="0" max="2000" step="5" inputmode="numeric" without-spin-buttons
-                  .value=${f.amount} data-focus ?disabled=${dis} aria-label="Amount"
-                  @input=${(ev: Event) => this._field("amount", valueOf(ev))}><span slot="end" class="ml">mL</span></wa-input></div>`
-            : nothing}
-          ${f.kind === "feeding" ? html`<div class="toggles">${toggle("left", "Left")}${toggle("right", "Right")}</div>` : nothing}
-          ${f.kind === "diaper" ? html`<div class="toggles">${toggle("wet", "Wet")}${toggle("pooped", "Poopy")}</div>` : nothing}
-        </div>
-        ${text(1, "Note (optional)", false)}`;
-    }
-    const title = f.mode === "add" ? `New ${k.label.toLowerCase()}` : `Edit ${k.label.toLowerCase()}`;
-    return html`<form class="entry-form${f.end ? " has-end" : ""}" style="--c:${k.color}"
-      @submit=${(ev: Event) => this._onSubmit(ev, "entry")} @keydown=${(ev: KeyboardEvent) => this._onKey(ev, "entry")}>
-      <div class="ftitle"><i></i>${title}${k.session ? html`<small class="running">no end: still running</small>` : nothing}</div>
-      ${fields}
-      <div class="row"><span class="grow"></span>
-        <ha-button class="btn cancel" appearance="outlined" ?disabled=${dis} @click=${() => this._set({ _form: null })}>Cancel</ha-button>
-        <ha-button class="btn primary save" ?loading=${f.saving} @click=${() => void this._submit("entry")}>${f.mode === "add" ? "Add" : "Save"}</ha-button>
-      </div>
-      ${f.error ? html`<div class="err">${f.error}</div>` : nothing}
-    </form>`;
-  }
-
   _entry(e: Entry): TemplateResult {
-    if (this._form?.mode === "edit" && this._form.id === e.id) return html`<li class="entry editing">${this._entryForm(this._form)}</li>`;
     const k = KINDS[e.kind] ?? KINDS.comment;
     const color = e.kind === "diaper" && e.pooped ? C.poopy : k.color;
     const open = this._menu === e.id || this._confirm === e.id;
@@ -523,12 +410,15 @@ export class JuniorJournal extends LitElement {
             <ha-button class="tool del" appearance="plain" variant="neutral" size="xs" @click=${() => this._set({ _confirm: e.id })}>Delete</ha-button>`;
     const { title, sub } = this._summary(e);
     const src = this._photos.get(e.id);
+    const isVideo = !!e.photo?.video;
     const photo =
       e.kind === "photo"
-        ? html`<button class="photo" title="Open the photo" style=${e.photo?.width ? `aspect-ratio:${e.photo.width}/${e.photo.height}` : ""}
-            @click=${() => void this._openPhoto(e.id)}>${src
+        ? html`<button class="photo${isVideo ? " video" : ""}" title=${isVideo ? "Play the video" : "Open the photo"} style=${e.photo?.width ? `aspect-ratio:${e.photo.width}/${e.photo.height}` : ""}
+            @click=${() => void this._openPhoto(e.id, isVideo)}>${src
               ? html`<img src=${src} alt=${e.text || "Photo"} loading="lazy" />`
-              : html`<img alt=${e.text || "Photo"} class=${src === null ? "broken" : ""} />`}</button>`
+              : html`<img alt=${e.text || "Photo"} class=${src === null ? "broken" : ""} />`}${isVideo
+              ? html`<span class="live"><span class="dot"></span>LIVE</span>`
+              : nothing}</button>`
         : nothing;
     const when =
       this._o.link && !this._o.day
@@ -548,33 +438,32 @@ export class JuniorJournal extends LitElement {
 
   _addBox(): TemplateResult | typeof nothing {
     if (!this._o.add) return nothing;
-    if (this._form?.mode === "add" && !this._form.quick) return html`<div class="adding">${this._entryForm(this._form)}</div>`;
     const todayDate = dateOf(new Date(), this._tz);
     const d = this._o.day;
     const placeholder =
       !d || d === todayDate ? "How was today? Write a note…" : `A note for ${day(d, this._lang, { weekday: "long", day: "numeric", month: "long" })}…`;
-    const saving = !!(this._form?.quick && this._form.saving);
+    const saving = this._noteSaving;
     const kinds = ADD_KINDS.filter((k) => k !== "feeding" || this.ctx?.baby?.settings?.breastfeeding !== false);
     return html`<form class="note${this._note.trim() ? " has-text" : ""}"
-      @submit=${(ev: Event) => this._onSubmit(ev, "note")} @keydown=${(ev: KeyboardEvent) => this._onKey(ev, "note")}>
+      @submit=${(ev: Event) => this._onSubmit(ev)} @keydown=${(ev: KeyboardEvent) => this._onKey(ev)}>
       <wa-textarea class="note-text" resize="auto" rows="1" placeholder=${placeholder} .value=${this._note} ?disabled=${saving}
         aria-label="New note" @input=${(ev: Event) => this._set({ _note: valueOf(ev), _noteError: null })}></wa-textarea>
       <div class="row">
         <span class="addlabel">Add</span>
         ${kinds.map((k) => html`<button type="button" class="chip" style="--c:${KINDS[k].color}" data-kind=${k} @click=${() => this._new(k)}><i></i>${KINDS[k].label}</button>`)}
-        <button type="button" class="chip" style="--c:${KINDS.photo.color}" title="Add photos (or drop them here)"
+        <button type="button" class="chip" style="--c:${KINDS.photo.color}" title="Add photos or videos (or drop them here)"
           @click=${() => this.shadowRoot?.querySelector<HTMLInputElement>("#files")?.click()}><i></i>Photo</button>
-        <input type="file" id="files" accept="image/*,.heic,.heif" multiple hidden @change=${(ev: Event) => {
+        <input type="file" id="files" accept="image/*,video/*,.heic,.heif,.mov,.mp4" multiple hidden @change=${(ev: Event) => {
           const input = ev.target as HTMLInputElement;
           void this._upload([...(input.files ?? [])]);
           input.value = "";
         }} />
         <span class="grow"></span>
-        <ha-button class="btn primary send" ?loading=${saving} @click=${() => void this._submit("note")}>Add note</ha-button>
+        <ha-button class="btn primary send" ?loading=${saving} @click=${() => void this._submitNote()}>Add note</ha-button>
       </div>
-      ${this._uploading ? html`<div class="uploading">${spinner()} Adding ${this._uploading} photo${this._uploading === 1 ? "" : "s"}…</div>` : nothing}
+      ${this._uploading ? html`<div class="uploading">${spinner()} Adding ${this._uploading} item${this._uploading === 1 ? "" : "s"}…</div>` : nothing}
       ${this._noteError ? html`<div class="err">${this._noteError}</div>` : nothing}
-      <div class="drophint">Drop photos to add them${this._o.day ? "" : " (dated by the photo)"}</div>
+      <div class="drophint">Drop photos or videos to add them${this._o.day ? "" : " (dated by the file)"}</div>
     </form>`;
   }
 
@@ -616,7 +505,12 @@ export class JuniorJournal extends LitElement {
     return html`${this._addBox()}${list}${fold}
       ${this._lightbox
         ? html`<div class="lightbox" @click=${() => this._set({ _lightbox: null })}>
-            ${this._lightbox.src ? html`<img alt="Photo" src=${this._lightbox.src} />` : nothing}
+            ${this._lightbox.src
+              ? this._lightbox.video
+                ? html`<video src=${this._lightbox.src} autoplay loop muted playsinline controls
+                    @click=${(ev: Event) => ev.stopPropagation()}></video>`
+                : html`<img alt="Photo" src=${this._lightbox.src} />`
+              : nothing}
             <ha-icon-button class="iconbtn close" .path=${mdiClose} label="Close" @click=${() => this._set({ _lightbox: null })}></ha-icon-button>
           </div>`
         : nothing}`;
@@ -840,12 +734,6 @@ export class JuniorJournal extends LitElement {
       .grow {
         flex: 1;
       }
-      .text-field {
-        width: 100%;
-      }
-      .text-field::part(textarea) {
-        max-height: 320px;
-      }
       .note {
         background: var(--secondary-background-color);
         border: 1px solid var(--divider-color);
@@ -897,104 +785,6 @@ export class JuniorJournal extends LitElement {
         border-radius: 50%;
         background: var(--c);
       }
-      .adding {
-        margin: 4px 0 14px;
-      }
-      .entry-form {
-        border: 1px solid var(--divider-color);
-        border-left: 3px solid var(--c);
-        border-radius: 14px;
-        padding: 10px 12px;
-        background: var(--secondary-background-color);
-      }
-      .editing {
-        padding-left: 0;
-      }
-      .editing::before {
-        display: none;
-      }
-      .ftitle {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        font-weight: 500;
-        font-size: 14px;
-      }
-      .ftitle i {
-        width: 10px;
-        height: 10px;
-        border-radius: 50%;
-        background: var(--c);
-      }
-      .ftitle small {
-        font-weight: 400;
-        color: var(--secondary-text-color);
-        font-size: 12px;
-      }
-      .fields {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px 14px;
-        align-items: flex-end;
-      }
-      .when,
-      .amount {
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-        font-size: 12px;
-        color: var(--secondary-text-color);
-        position: relative;
-      }
-      .when wa-input,
-      .amount wa-input,
-      .text-field {
-        font-size: 14px;
-        color: var(--primary-text-color);
-        --wa-form-control-height: 32px;
-        --wa-form-control-padding-inline: 8px;
-        --wa-form-control-border-radius: 8px;
-      }
-      .when > span {
-        display: flex;
-        align-items: center;
-        min-height: 22px;
-      }
-      .when .now {
-        --ha-font-size-m: 12px;
-        margin-left: 2px;
-      }
-      .has-end .running,
-      .has-end .now {
-        display: none;
-      }
-      .amount wa-input {
-        width: 110px;
-      }
-      .ml {
-        font-size: 12px;
-        color: var(--secondary-text-color);
-      }
-      .toggles {
-        display: inline-flex;
-        gap: 6px;
-      }
-      .toggle {
-        border: 1px solid var(--divider-color);
-        background: var(--card-background-color);
-        color: var(--primary-text-color);
-        font: inherit;
-        font-size: 13px;
-        border-radius: 16px;
-        padding: 5px 14px;
-        cursor: pointer;
-      }
-      .toggle.on {
-        background: var(--c);
-        border-color: var(--c);
-        color: #fff;
-        font-weight: 500;
-      }
       .kind-comment {
         background: color-mix(in srgb, var(--note) 13%, var(--card-background-color, white));
         border-radius: 12px;
@@ -1016,6 +806,7 @@ export class JuniorJournal extends LitElement {
       }
       .photo {
         display: block;
+        position: relative;
         border: 0;
         padding: 0;
         margin: 6px 0 4px;
@@ -1025,6 +816,28 @@ export class JuniorJournal extends LitElement {
         cursor: zoom-in;
         width: min(100%, 360px);
         max-height: 360px;
+      }
+      .photo.video .live {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        color: #fff;
+        background: rgba(0, 0, 0, 0.55);
+        pointer-events: none;
+      }
+      .photo.video .live .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #ff4b4b;
       }
       .photo img {
         display: block;
@@ -1046,11 +859,15 @@ export class JuniorJournal extends LitElement {
         justify-content: center;
         cursor: zoom-out;
       }
-      .lightbox img {
+      .lightbox img,
+      .lightbox video {
         max-width: 96vw;
         max-height: 92vh;
         object-fit: contain;
         border-radius: 6px;
+      }
+      .lightbox video {
+        cursor: default;
       }
       .lightbox .close {
         position: absolute;
@@ -1107,19 +924,9 @@ export class JuniorJournal extends LitElement {
         color: var(--primary-color);
         padding: 6px 0;
       }
-      .dur wa-input {
-        width: 110px;
-      }
       @media (max-width: 480px) {
         .addlabel {
           display: none;
-        }
-        .fields {
-          flex-direction: column;
-          align-items: stretch;
-        }
-        .when wa-input {
-          width: 100%;
         }
       }
     `,

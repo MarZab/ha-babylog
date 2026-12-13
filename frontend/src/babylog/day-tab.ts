@@ -14,6 +14,9 @@ import { css, html, nothing, svg, type SVGTemplateResult, type TemplateResult } 
 import { addDays, addMonths, clock, diffDays, weekday } from "../kit/dates.js";
 import "../kit/ha/button.js";
 import { baseStyles, C, day, dayOfMonth, errMsg, hm, JuniorTab, pad, spinner, timeOf, today } from "./common.js";
+import type { EntryRequest } from "./entry-open.js";
+import "./entry-sheet.js";
+import type { JuniorEntrySheet } from "./entry-sheet.js";
 import "./journal.js";
 import type { JuniorJournal } from "./journal.js";
 import "./quicklog.js";
@@ -33,10 +36,17 @@ export class DayTab extends JuniorTab {
   _resize?: ResizeObserver;
   // The journal element lives across re-renders and days (keeps what is being typed).
   _journalEl: JuniorJournal = document.createElement("junior-journal");
+  // The shared entry sheet: opened by `entry-edit` from the quick log or the journal.
+  _sheetEl: JuniorEntrySheet = document.createElement("junior-entry-sheet");
 
   constructor() {
     super();
     this._journalEl.addEventListener("journal-changed", () => this.load());
+    this._sheetEl.addEventListener("journal-changed", () => this.load());
+    this.addEventListener("entry-edit", (ev) => {
+      this._sheetEl.ctx = this.ctx;
+      this._sheetEl.open((ev as CustomEvent<EntryRequest>).detail);
+    });
     // A click outside the open picker closes it.
     this.addEventListener("click", (ev) => {
       if (!this._picker) return;
@@ -181,6 +191,7 @@ export class DayTab extends JuniorTab {
     if (!this.ctx) return nothing;
     const d = this._data;
     const lang = this.ctx.lang;
+    this._sheetEl.ctx = this.ctx;
     if (d?.first_day) this._firstDay = d.first_day;
 
     let body: TemplateResult;
@@ -209,7 +220,7 @@ export class DayTab extends JuniorTab {
         </div>
       </div>`;
     }
-    return html`${this._dayBar()}${body}`;
+    return html`${this._dayBar()}${body}${this._sheetEl}`;
   }
 
   /** The timeline's drawing width: about its on-screen width, so text stays readable. */

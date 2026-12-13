@@ -100,23 +100,23 @@ PHOTO_UPLOAD_SCHEMA = vol.Schema(
         vol.Optional("default_at"): cv.string,
         vol.Optional("modified_at"): cv.string,
         vol.Optional("caption"): vol.Any(None, cv.string),
-        vol.Required("content_type"): cv.string,
+        vol.Optional("content_type", default=""): cv.string,  # inspect() reads the real format
         vol.Required("data"): cv.string,  # base64
     }
 )
 PHOTO_SCHEMA = vol.Schema(
-    {vol.Required("id"): cv.string, vol.Optional("size"): vol.In(["thumb", "full"])}
+    {vol.Required("id"): cv.string, vol.Optional("size"): vol.In(["thumb", "full", "video"])}
 )
 
 
 async def _photo_action(
-    hass: HomeAssistant, action: str, body: dict[str, Any]
+    hass: HomeAssistant, request: web.Request, action: str, body: dict[str, Any]
 ) -> web.StreamResponse:
     """`photo_upload` (the image base64 in the JSON) and `photo` (the image's bytes back)."""
     try:
         if action == "photo":
             data = PHOTO_SCHEMA(body)
-            return await download(hass, data["id"], data.get("size"))
+            return await download(request, data["id"], data.get("size"))
         data = PHOTO_UPLOAD_SCHEMA(body)
         image = base64.b64decode(data.pop("data"), validate=True)
     except vol.Invalid as err:
@@ -143,7 +143,7 @@ async def _handle(hass: HomeAssistant, webhook_id: str, request: web.Request) ->
     except ValueError:
         return _error("Body must be JSON")
     if isinstance(body, dict) and body.get("action") in ("photo_upload", "photo"):
-        return await _photo_action(hass, body.pop("action"), body)
+        return await _photo_action(hass, request, body.pop("action"), body)
     if not isinstance(body, dict) or body.get("action") not in ACTIONS:
         return _error(f"action must be one of {', '.join([*ACTIONS, 'photo_upload', 'photo'])}")
     schema, run = ACTIONS[body.pop("action")]

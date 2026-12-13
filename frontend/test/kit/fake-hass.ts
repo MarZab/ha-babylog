@@ -14,6 +14,8 @@ type Handler = (msg: WsMessage) => unknown;
 export interface FakeHass extends HomeAssistant {
   /** Every callWS message, in order. */
   calls: WsMessage[];
+  /** Fire a connection event (e.g. "ready") to its listeners, for a reconnect test. */
+  emit(event: string): void;
 }
 
 /** A hass whose callWS answers from `handlers` by type; an unknown type rejects as HA does. */
@@ -22,12 +24,24 @@ export function fakeHass(
   overrides: Partial<HomeAssistant> = {},
 ): FakeHass {
   const calls: WsMessage[] = [];
+  const listeners: Record<string, Set<() => void>> = {};
   return {
     states: {},
     language: "en",
     config: { time_zone: "UTC" },
     user: { id: "u1", name: "Test", is_admin: true, is_owner: true },
     calls,
+    connection: {
+      addEventListener(event: string, listener: () => void): void {
+        (listeners[event] ??= new Set()).add(listener);
+      },
+      removeEventListener(event: string, listener: () => void): void {
+        listeners[event]?.delete(listener);
+      },
+    },
+    emit(event: string): void {
+      for (const listener of [...(listeners[event] ?? [])]) listener();
+    },
     async callWS<T>(msg: WsMessage): Promise<T> {
       calls.push(msg);
       const handler = handlers[msg.type];

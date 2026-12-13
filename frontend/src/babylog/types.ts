@@ -67,7 +67,7 @@ export interface Entry {
   left_breast?: boolean;
   right_breast?: boolean;
   amount_ml?: number | null;
-  photo?: { width?: number; height?: number } | null;
+  photo?: { width?: number; height?: number; video?: boolean; duration?: number } | null;
 }
 
 /** A predicted event of the forecast. */

@@ -10,8 +10,9 @@
 //
 // Home Assistant sets hass, narrow, panel and route before the element is attached, and hass
 // again on every state change. KitPanel draws the toolbar (with the menu button that opens the
-// sidebar on narrow screens), calls firstHass() once when hass is first set, shows errors, and
-// sets the theme variables the page lacks (ThemeController).
+// sidebar on narrow screens), calls firstHass() once when hass is first set, reloads (reconnected())
+// when the connection comes back after a drop, shows errors, and sets the theme variables the page
+// lacks (ThemeController).
 //
 // The toolbar, left to right: renderToolbarStart() (the menu button; override it for a back
 // button, or add after super.renderToolbarStart()), heading() (text or a template), then
@@ -163,10 +164,48 @@ export abstract class KitPanel extends LitElement {
   /** Once, when hass is first set: load what the panel shows. Errors are shown. */
   protected firstHass(): void | Promise<void> {}
 
+  /** After the connection drops and comes back (not the first connect): reload what the panel
+   * shows, so a transient failure while away does not leave a stale error or empty screen. Defaults
+   * to firstHass(); override when the first load does one-time setup that must not run again (a
+   * subscription Home Assistant itself resubscribes on reconnect). */
+  protected reconnected(): void | Promise<void> {
+    return this.firstHass();
+  }
+
+  // Reload after a reconnect. The first "ready" fires before a panel mounts (Home Assistant
+  // connects, then loads the frontend), so every "ready" this element sees is a reconnect: the
+  // socket was lost (the app backgrounded, Home Assistant restarted, the network blipped) and is
+  // back. Without this a panel loaded once stays on its last screen — including an error left by a
+  // call that failed mid-drop — because firstHass() runs only once.
+  private readonly _onReady = (): void => {
+    this.error = "";
+    void Promise.resolve(this.reconnected()).catch((err: unknown) => this.showError(err));
+  };
+  private _offReady?: () => void;
+
+  private _watchConnection(): void {
+    const connection = this.hass?.connection;
+    if (!connection || this._offReady) return;
+    connection.addEventListener("ready", this._onReady);
+    this._offReady = () => connection.removeEventListener("ready", this._onReady);
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (this._started) this._watchConnection(); // re-attached after a disconnect
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this._offReady?.();
+    this._offReady = undefined;
+  }
+
   protected willUpdate(changed: PropertyValues<this>): void {
     super.willUpdate(changed);
     if (this.hass && !this._started) {
       this._started = true;
+      this._watchConnection();
       Promise.resolve()
         .then(() => this.firstHass())
         .catch((err: unknown) => this.showError(err));
