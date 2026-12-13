@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 
 import { defineConfig } from "vitest/config";
 
-import { webAwesome } from "./tools/kit/scripts/webawesome.ts";
+import { IDEMPOTENT_DEFINE, webAwesome } from "./tools/kit/scripts/webawesome.ts";
 
 const root = import.meta.dirname;
 const src = resolve(root, "frontend/src");
@@ -38,7 +38,11 @@ export default defineConfig(({ command }) => {
       target: "es2022",
       minify: true,
       lib: { entry: entries, formats: ["es"], fileName: (_format, name) => `${name}.js` },
-      rolldownOptions: { output: { chunkFileNames: "chunks/[name]-[hash].js" } },
+      // intro (not banner) so the shim sits after each chunk's imports yet before its own element
+      // registrations, and every chunk carries it (a module may be evaluated twice on one page).
+      rolldownOptions: {
+        output: { chunkFileNames: "chunks/[name]-[hash].js", intro: IDEMPOTENT_DEFINE },
+      },
     },
     // tests load packages as a browser would (Home Assistant's elements use browser-only exports)
     ...(command === "build"

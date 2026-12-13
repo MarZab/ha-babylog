@@ -277,6 +277,25 @@ export function leftoverNames(
   return found;
 }
 
+/**
+ * A build intro (vite.config.ts puts it at the top of every chunk, after its imports) that makes
+ * the registration of the build's renamed elements idempotent. A panel's module can be evaluated
+ * more than once on one Home Assistant page: Home Assistant reloads it after a HACS update while the
+ * previous build's elements are still registered. The renamed Web Awesome and Home Assistant
+ * elements self-register through Lit's customElement decorator, whose define() throws
+ * "already been used" the second time, and the whole module (its shared chunk included) then fails
+ * to evaluate — the panel shows nothing. A duplicate define of one of the build's renamed tags,
+ * which carry the integration's prefix and so an infix "-wa-"/"-ha-" after it, becomes a no-op
+ * instead, the first definition winning, exactly as the kit's own guarded registrations do. Home
+ * Assistant's own elements, whose tags begin with the family rather than carry it as an infix, are
+ * left to throw as before. It installs once (a marker on the registry) however many chunks carry
+ * it. Written without a literal "wa-"/"ha-" element name so the build's leftover check ignores it.
+ */
+export const IDEMPOTENT_DEFINE =
+  `(()=>{const r=globalThis.customElements;if(!r||r.__kitIdempotentDefine)return;` +
+  `r.__kitIdempotentDefine=!0;const d=r.define;r.define=function(n,c,o){` +
+  `if(typeof n==="string"&&/-(?:wa|ha)-/.test(n)&&r.get(n))return;return d.call(r,n,c,o)};})();`;
+
 /** The Vite plugin. `domain` is the integration's; without one (tests) nothing is renamed. */
 export function webAwesome(root: string, domain: string | undefined): Plugin {
   const icon = posix(resolve(root, "frontend/src/kit/wa-icon.ts"));
