@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setTimeZone } from "../../src/babylog/common.js";
 import "../../src/babylog/entry-sheet.js";
-import { datePart, type JuniorEntrySheet, median, roundStep, timePart, withDate, withTime } from "../../src/babylog/entry-sheet.js";
+import { datePart, type JuniorEntrySheet, median, parseClock, roundStep, timePart, withDate, withTime } from "../../src/babylog/entry-sheet.js";
 import type { EntryRequest } from "../../src/babylog/entry-open.js";
 import type { Entry } from "../../src/babylog/types.js";
 import { mount, settle } from "../kit/fake-hass.js";
@@ -22,6 +22,13 @@ describe("entry-sheet helpers", () => {
     expect(withDate("2026-12-02T18:05", "2026-12-10")).toBe("2026-12-10T18:05");
     expect(withDate("2026-12-02", "2026-12-10")).toBe("2026-12-10T12:00"); // no time: noon
     expect(withTime("2026-12-02T18:05", "07:40")).toBe("2026-12-02T07:40");
+  });
+
+  it("reads a typed clock time", () => {
+    expect(["7:05", "07:05", "7.05", "705", "0705", " 13:30 ", "1330", "7", "23:59"].map(parseClock)).toEqual(
+      ["07:05", "07:05", "07:05", "07:05", "07:05", "13:30", "13:30", "07:00", "23:59"],
+    );
+    expect(["", "24:00", "7:60", "abc", "12345", "1:5"].map(parseClock)).toEqual([null, null, null, null, null, null]);
   });
 
   it("takes a median and rounds to a step", () => {
@@ -134,7 +141,8 @@ describe("junior-entry-sheet", () => {
     await settle(el);
     let input = $<HTMLInputElement>(el, "input.valedit")!;
     expect(input.value).toBe("12:00");
-    input.value = "11:20";
+    expect(input.type).toBe("text"); // never type=time: the Mac app crashes on its picker
+    input.value = "1120"; // the numeric keypad has no ":"
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
     await settle(el);
     expect($(el, "input.valedit")).toBeNull();

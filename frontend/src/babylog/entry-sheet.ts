@@ -57,6 +57,16 @@ export const withDate = (v: string, date: string): string => `${date}T${timePart
 /** A datetime-local value with its time ("HH:MM") replaced (its date kept). */
 export const withTime = (v: string, time: string): string => `${datePart(v)}T${time}`;
 
+/** A typed clock time as "HH:MM", or null: "7:05", "07.05", "705", "1330", "7" (7:00). */
+export function parseClock(text: string): string | null {
+  const t = text.trim();
+  const m = t.match(/^(\d{1,2})[:.h ]?(\d{2})$/) ?? t.match(/^(\d{1,2})()$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2] || 0);
+  return h < 24 && min < 60 ? `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}` : null;
+}
+
 /** The median of some numbers (the mean of the middle two when even), or null when empty. */
 export function median(nums: number[]): number | null {
   if (!nums.length) return null;
@@ -391,7 +401,7 @@ export class JuniorEntrySheet extends LitElement {
     void this.updateComplete.then(() => {
       const input = this.shadowRoot?.querySelector<HTMLInputElement>(".valedit");
       input?.focus();
-      if (input && input.type !== "time") input.select();
+      input?.select();
     });
   }
   /** Apply a typed value (change, Enter or leaving the field); an empty or unreadable one keeps the old. */
@@ -406,8 +416,8 @@ export class JuniorEntrySheet extends LitElement {
     } else if (field === "dur") {
       const n = parseDuration(value);
       if (n != null) ((f.dur = Math.max(0, n)), this._durChanged());
-    } else if (/^\d{2}:\d{2}$/.test(value)) {
-      f[field] = withTime(f[field] ?? this._nowLocal(), value);
+    } else if (parseClock(value)) {
+      f[field] = withTime(f[field] ?? this._nowLocal(), parseClock(value)!);
       this._timeChanged(field);
     }
     this.requestUpdate();
@@ -622,7 +632,9 @@ export class JuniorEntrySheet extends LitElement {
     const v = (which === "start" ? f.start : f.end) ?? this._nowLocal();
     const running = which === "end" && f.end == null;
     const label = which === "start" ? "Start time" : "End time";
-    if (this._edit === which) return this._editInput(which, label, timePart(v), { type: "time", cls: "timefield" });
+    // A text field, not <input type="time">: the Home Assistant Mac app (Catalyst) crashes opening its
+    // iOS wheel picker (UIPickerView is unsupported on Mac). The numeric keypad has no ":", so "1330" works too.
+    if (this._edit === which) return this._editInput(which, label, timePart(v), { type: "text", mode: "numeric", cls: "timefield" });
     return html`<div class="timefield ${running ? "muted" : ""}" role="spinbutton" tabindex="0" aria-label=${label}
       title="Drag to adjust, tap to type"
       @pointerdown=${(e: PointerEvent) => this._timeDown(e, which)} @pointermove=${(e: PointerEvent) => this._timeMove(e, which)}
