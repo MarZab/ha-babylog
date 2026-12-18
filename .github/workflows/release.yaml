@@ -2,6 +2,9 @@
 name: release
 
 # On a tag vX.Y.Z (mise run release): a GitHub release with the CHANGELOG.md section as its text.
+# Also a reusable workflow: a component's own workflow that creates the tag in Actions (on a merge,
+# say) calls it with that tag in the same run, since GitHub starts no workflow for a tag pushed
+# with GITHUB_TOKEN. The caller grants `contents: write` (the publish job needs it).
 # Attached: <domain>.zip with a frontend (a panel or cards), and the extra files [tool.kit.release] in pyproject.toml names.
 # Nothing is published unless the tag passes CI (ci.yaml: check, the oldest Home Assistant,
 # hassfest, HACS). The build runs with read access only; publishing is a job of its own that
@@ -9,9 +12,19 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: The tag to release (vX.Y.Z), already pushed
+        required: true
+        type: string
 
 permissions:
   contents: read
+
+env:
+  # the tag pushed, or the one a caller passes (when called, github.ref_name is the caller's branch)
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   ci:
@@ -23,12 +36,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           cache: false # a release uses no cache, so nothing cached can change what it builds
       - name: Check the tag
-        run: mise exec -- bash tools/kit/scripts/release_channel.sh "$GITHUB_REF_NAME" > channel
+        run: mise exec -- bash tools/kit/scripts/release_channel.sh "$TAG" > channel
       - name: Build the integration (with its frontend) into <domain>.zip
         # with a frontend: built files are not in git, so HACS installs the release's zip
         run: |
@@ -42,7 +56,7 @@ jobs:
           if [ -n "$build" ]; then mise run "$build"; fi
           mise exec -- python3 tools/kit/scripts/release_assets.py files > assets.txt
       - name: Release notes from CHANGELOG.md
-        run: python3 tools/kit/scripts/release_notes.py "${GITHUB_REF_NAME#v}" > notes.md
+        run: python3 tools/kit/scripts/release_notes.py "${TAG#v}" > notes.md
       - name: Collect what the release publishes
         run: |
           mkdir release
@@ -78,11 +92,11 @@ jobs:
           # from another branch (mise run release -- --branch, a fix for an older version) is
           # published without taking that place.
           if [ "$channel" = latest ]; then
-            status=$(gh api "repos/$GH_REPO/compare/$DEFAULT_BRANCH...$GITHUB_REF_NAME" --jq .status)
+            status=$(gh api "repos/$GH_REPO/compare/$DEFAULT_BRANCH...$TAG" --jq .status)
             case "$status" in
               identical|behind) ;;
               *)
-                echo "::warning::$GITHUB_REF_NAME is not on $DEFAULT_BRANCH: not made the latest release"
+                echo "::warning::$TAG is not on $DEFAULT_BRANCH: not made the latest release"
                 channel="latest=false"
                 ;;
             esac
@@ -94,4 +108,4 @@ jobs:
           if [ -s "$RUNNER_TEMP/notes.md" ]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
           assets=()
           for file in *; do [ -f "$file" ] && assets+=("$file"); done
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${notes[@]}" "--$channel" "${assets[@]}"
+          gh release create "$TAG" --verify-tag --generate-notes "${notes[@]}" "--$channel" "${assets[@]}"
