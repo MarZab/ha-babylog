@@ -10,6 +10,9 @@
 // - amount: a big drag-to-adjust mL number with the 30-day most-common amounts as first-tap picks
 //   (they vanish once a value is chosen); sleep/feed sessions: a Start row and an End-time | Duration
 //   toggle, every time field drag-to-adjust (5-min steps), the end's "now" button clears to running;
+//   a tap on the amount, a time or the duration (or Enter / Space) opens it for typing instead;
+//   stopping a session under a minute after its start (started late) shows the Duration, end fixed
+//   at now, so the duration sets the start;
 // - the date is a field that pops a small calendar; breast = L/R tiles, diaper = Wet/Poopy tiles;
 // - "When" (point events) is a date + time pair; a note folds under "More"; Delete (edit) sits in
 //   the footer with a confirm, then a toast to undo (the server soft-deletes).
@@ -38,6 +41,10 @@ const TIME_STEP = 5; // minutes per drag step on a time / duration field
 const DEFAULT_AMOUNT = 120;
 const DEFAULT_DUR = 15;
 const TOAST_MS = 6000;
+const LATE_START_MS = 60 * 1000; // a stop this soon after the start: the session was started late
+
+/** A drag field that a tap turns into a typed input. */
+type Editable = "start" | "end" | "dur" | "amount";
 
 // MARK: pure helpers (tested in test/babylog/entry-sheet.test.ts)
 
@@ -47,6 +54,18 @@ export const timePart = (v: string): string => v.slice(11, 16);
 export const datePart = (v: string): string => v.slice(0, 10);
 /** A datetime-local value with its date replaced (its time kept). */
 export const withDate = (v: string, date: string): string => `${date}T${timePart(v) || "12:00"}`;
+/** A datetime-local value with its time ("HH:MM") replaced (its date kept). */
+export const withTime = (v: string, time: string): string => `${datePart(v)}T${time}`;
+
+/** A typed clock time as "HH:MM", or null: "7:05", "07.05", "705", "1330", "7" (7:00). */
+export function parseClock(text: string): string | null {
+  const t = text.trim();
+  const m = t.match(/^(\d{1,2})[:.h ]?(\d{2})$/) ?? t.match(/^(\d{1,2})()$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2] || 0);
+  return h < 24 && min < 60 ? `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}` : null;
+}
 
 /** The median of some numbers (the mean of the middle two when even), or null when empty. */
 export function median(nums: number[]): number | null {
@@ -69,6 +88,8 @@ interface Form {
   start: string; // datetime-local, HA's zone
   end: string | null; // null = running (sessions)
   spanMode: "end" | "duration";
+  /** The end is fixed (a late-started session stopped now): the duration moves the start. */
+  endFixed: boolean;
   dur: number; // minutes
   amount: number;
   amountSet: boolean;
@@ -127,14 +148,18 @@ export class JuniorEntrySheet extends LitElement {
     const session = SESSIONS.includes(req.kind);
     const start = e?.at ? local(e.at, tz) : req.day && req.day !== datePart(this._nowLocal()) ? `${req.day}T12:00` : this._nowLocal();
     let end: string | null = e?.end ? local(e.end, tz) : null;
+    // Stopped within a minute of its start: it was started late, so ask how long it really ran
+    // (the duration, end fixed at now) instead of an end time.
+    const late = session && !!req.endNow && !!e?.at && !e.end && Date.now() - new Date(e.at).getTime() < LATE_START_MS;
     if (session && req.endNow && !end) end = this._nowLocal();
-    const dur = end ? Math.max(0, minutesBetween(start, end) ?? 0) : DEFAULT_DUR;
+    const dur = late ? DEFAULT_DUR : end ? Math.max(0, minutesBetween(start, end) ?? 0) : DEFAULT_DUR;
     this._form = {
       kind: req.kind, mode: req.mode, id: e?.id, quick: !!req.quick,
       title: req.title ?? `${req.mode === "add" ? "New" : "Edit"} ${KINDS[req.kind].label.toLowerCase()}`,
       subtitle: req.subtitle,
-      start, end,
-      spanMode: req.mode === "add" && session && req.kind !== "sleep" ? "duration" : "end",
+      start: late && end ? addMinutes(end, -dur) : start, end,
+      spanMode: late || (req.mode === "add" && session && req.kind !== "sleep") ? "duration" : "end",
+      endFixed: late,
       dur, amount: e?.amount_ml ?? DEFAULT_AMOUNT, amountSet: e?.amount_ml != null,
       left: !!e?.left_breast, right: !!e?.right_breast, wet: e?.wet ?? true, pooped: !!e?.pooped,
       text: e?.text ?? "", saving: false, error: null,
@@ -147,7 +172,7 @@ export class JuniorEntrySheet extends LitElement {
     this._shownMore = false;
     this.requestUpdate();
     // Fetch the history that seeds amounts / durations, then apply the defaults.
-    if (FEED_KINDS.includes(req.kind)) void this._loadHistory(req.kind);
+    if (FEED_KINDS.includes(req.kind) || late) void this._loadHistory(req.kind);
   }
 
   _close(): void {
@@ -194,11 +219,11 @@ export class JuniorEntrySheet extends LitElement {
     const f = this._form;
     if (f && f.kind === kind) {
       if (!f.amountSet && f.kind === "bottle" && this._amounts.length) f.amount = mode(this._amounts) ?? f.amount;
-      if (f.mode === "add" && f.spanMode === "duration") {
+      if ((f.mode === "add" || f.endFixed) && f.spanMode === "duration" && this._edit !== "dur" && !this._drag) {
         const med = median(this._durations[kind] ?? []);
         if (med != null) {
           f.dur = roundStep(med);
-          f.end = addMinutes(f.start, f.dur);
+          this._durChanged();
         }
       }
     }
@@ -327,60 +352,130 @@ export class JuniorEntrySheet extends LitElement {
     this.requestUpdate();
   }
 
-  // drag a time field (5-min steps), the duration (5-min steps) or the amount (10-mL steps)
+  // drag a time field (5-min steps), the duration (5-min steps) or the amount (10-mL steps);
+  // a tap (no drag), or Enter / Space, turns the field into a typed input instead
   _dragBaseVal = ""; // the field value when a time drag began
+  _dragMoved = false; // the current drag changed the value (else it was a tap)
+  _edit: Editable | null = null; // the field being typed into
+  _down(ev: PointerEvent, start: number): void {
+    (ev.target as HTMLElement).setPointerCapture(ev.pointerId);
+    this._dragMoved = false;
+    this._drag = { startY: ev.clientY, start };
+  }
+  /** Drag steps since the press (px per step), or null before the drag moved a whole step. */
+  _steps(ev: PointerEvent, px: number): number | null {
+    if (!this._drag) return null;
+    const steps = Math.round((this._drag.startY - ev.clientY) / px);
+    if (steps) this._dragMoved = true;
+    return this._dragMoved ? steps : null;
+  }
+  /** End a press: a tap opens the field for typing, a drag applies `after`. */
+  _up(field: Editable, tap: boolean, after: () => void): void {
+    const wasPress = this._drag != null;
+    this._drag = null;
+    if (wasPress && !this._dragMoved && tap) this._startEdit(field);
+    else if (this._dragMoved) after();
+  }
   _timeDown(ev: PointerEvent, which: "start" | "end"): void {
     const f = this._form;
     if (!f) return;
-    (ev.target as HTMLElement).setPointerCapture(ev.pointerId);
     this._dragBaseVal = f[which] ?? this._nowLocal();
-    this._drag = { startY: ev.clientY, start: 0 };
+    this._down(ev, 0);
   }
   _timeMove(ev: PointerEvent, which: "start" | "end"): void {
     const f = this._form;
-    if (!this._drag || !f) return;
-    const steps = Math.round((this._drag.startY - ev.clientY) / 6);
+    const steps = this._steps(ev, 6);
+    if (!f || steps == null) return;
     f[which] = addMinutes(this._dragBaseVal, steps * TIME_STEP);
     this.requestUpdate();
   }
-  _timeUp(which: "start" | "end"): void {
+  _timeUp(which: "start" | "end", tap = true): void {
+    this._up(which, tap, () => this._timeChanged(which));
+  }
+  _editKey(ev: KeyboardEvent, field: Editable): void {
+    if (ev.key === "Enter" || ev.key === " ") (ev.preventDefault(), this._startEdit(field));
+  }
+  _startEdit(field: Editable): void {
+    this._edit = field;
+    this.requestUpdate();
+    void this.updateComplete.then(() => {
+      const input = this.shadowRoot?.querySelector<HTMLInputElement>(".valedit");
+      input?.focus();
+      input?.select();
+    });
+  }
+  /** Apply a typed value (change, Enter or leaving the field); an empty or unreadable one keeps the old. */
+  _commit(field: Editable, value: string): void {
     const f = this._form;
-    this._drag = null;
+    if (this._edit !== field) return; // already closed (change and blur both land here)
+    this._edit = null;
     if (!f) return;
-    if (f.spanMode === "duration" && which === "start") f.end = addMinutes(f.start, f.dur);
+    if (field === "amount") {
+      const n = Number(value.trim().replace(",", "."));
+      if (value.trim() && Number.isFinite(n)) this._amountTo(Math.round(n));
+    } else if (field === "dur") {
+      const n = parseDuration(value);
+      if (n != null) ((f.dur = Math.max(0, n)), this._durChanged());
+    } else if (parseClock(value)) {
+      f[field] = withTime(f[field] ?? this._nowLocal(), parseClock(value)!);
+      this._timeChanged(field);
+    }
+    this.requestUpdate();
+  }
+  _cancelEdit(): void {
+    this._edit = null;
+    this.requestUpdate();
+  }
+  /** The typed input that stands in for a drag field while it is edited. */
+  _editInput(field: Editable, label: string, value: string, attrs: { type: string; mode?: string; cls?: string }): TemplateResult {
+    const val = (e: Event) => (e.target as HTMLInputElement).value;
+    return html`<input class="valedit ${attrs.cls ?? ""}" type=${attrs.type} inputmode=${attrs.mode ?? nothing} aria-label=${label}
+      .value=${value} @change=${(e: Event) => this._commit(field, val(e))} @blur=${(e: Event) => this._commit(field, val(e))}
+      @keydown=${(e: KeyboardEvent) => {
+        if (e.key === "Enter") (e.preventDefault(), this._commit(field, val(e)));
+        else if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), this._cancelEdit());
+      }} />`;
+  }
+  /** Keep the start and end in step after the duration changed: the end moves, or the start when the end is fixed. */
+  _durChanged(): void {
+    const f = this._form;
+    if (!f) return;
+    if (f.endFixed && f.end) f.start = addMinutes(f.end, -f.dur);
+    else f.end = addMinutes(f.start, f.dur);
+    this.requestUpdate();
+  }
+  /** Keep the session's end and duration in step after its start or end moved. */
+  _timeChanged(which: "start" | "end"): void {
+    const f = this._form;
+    if (!f) return;
+    if (f.spanMode === "duration" && which === "start" && f.endFixed && f.end) f.dur = Math.max(0, minutesBetween(f.start, f.end) ?? 0);
+    else if (f.spanMode === "duration" && which === "start") f.end = addMinutes(f.start, f.dur);
     else if (which !== "start" && f.spanMode === "end" && f.end) f.dur = Math.max(0, minutesBetween(f.start, f.end) ?? 0);
     this.requestUpdate();
   }
   _durDown(ev: PointerEvent): void {
-    const f = this._form;
-    if (!f) return;
-    (ev.target as HTMLElement).setPointerCapture(ev.pointerId);
-    this._drag = { startY: ev.clientY, start: f.dur };
+    if (this._form) this._down(ev, this._form.dur);
   }
   _durMove(ev: PointerEvent): void {
     const f = this._form;
-    if (!this._drag || !f) return;
-    const steps = Math.round((this._drag.startY - ev.clientY) / 6);
+    const steps = this._steps(ev, 6);
+    if (!f || !this._drag || steps == null) return;
     f.dur = Math.max(0, this._drag.start + steps * TIME_STEP);
-    this.requestUpdate();
+    this._durChanged(); // live, so the moving start (or end) shows while dragging
   }
-  _durUp(): void {
-    const f = this._form;
-    this._drag = null;
-    if (f) ((f.end = addMinutes(f.start, f.dur)), this.requestUpdate());
+  _durUp(tap = true): void {
+    this._up("dur", tap, () => this._durChanged());
   }
   _amountDown(ev: PointerEvent): void {
-    if (!this._form) return;
-    (ev.target as HTMLElement).setPointerCapture(ev.pointerId);
-    this._drag = { startY: ev.clientY, start: this._form.amount };
+    if (this._form) this._down(ev, this._form.amount);
   }
   _amountMove(ev: PointerEvent): void {
-    if (!this._drag || !this._form) return;
-    const steps = Math.round((this._drag.startY - ev.clientY) / 8);
+    const steps = this._steps(ev, 8);
+    if (!this._drag || steps == null) return;
     this._amountTo(this._drag.start + steps * AMOUNT_STEP);
   }
-  _amountUp(): void {
-    this._drag = null;
+  _amountUp(tap = true): void {
+    this._up("amount", tap, () => undefined);
   }
 
   // calendar
@@ -404,7 +499,7 @@ export class JuniorEntrySheet extends LitElement {
     const cal = this._cal;
     if (!f || !cal) return;
     f[cal.field] = withDate(this._fieldVal(cal.field), date);
-    if (cal.field === "start" && f.spanMode === "duration") f.end = addMinutes(f.start, f.dur);
+    if (cal.field === "start" || cal.field === "end") this._timeChanged(cal.field);
     this._cal = null;
     this.requestUpdate();
   }
@@ -430,11 +525,11 @@ export class JuniorEntrySheet extends LitElement {
     else if (f.kind === "comment" || f.kind === "photo") primary = this._journalBlock(f);
 
     const timing = isSession ? this._sessionBlock(f) : this._whenField(f);
-    const timingShown = !f.quick || this._shownMore;
+    const timingShown = !f.quick || f.endFixed || this._shownMore; // a late start: the duration is the question
     const canNote = f.kind !== "comment" && f.kind !== "photo";
     const noteShown = canNote && this._shownMore;
     const moreBtn = !this._shownMore && (canNote || f.quick)
-      ? html`<button class="more-btn" @click=${() => this._set2({ _shownMore: true })}>${icon(mdiPlus)} ${f.quick ? "More options" : "Add a note"}</button>`
+      ? html`<button class="more-btn" @click=${() => this._set2({ _shownMore: true })}>${icon(mdiPlus)} ${f.quick && !timingShown ? "More options" : "Add a note"}</button>`
       : nothing;
 
     return html`
@@ -468,10 +563,13 @@ export class JuniorEntrySheet extends LitElement {
       <div class="field"><div class="flabel">Amount</div>
         <div class="amt">
           <button class="step" aria-label="Less" @click=${() => this._amountTo(f.amount - AMOUNT_STEP)}>−</button>
-          <span class="num" role="spinbutton" tabindex="0" aria-label="Amount in millilitres" aria-valuenow=${f.amount}
-            @pointerdown=${(e: PointerEvent) => this._amountDown(e)} @pointermove=${(e: PointerEvent) => this._amountMove(e)}
-            @pointerup=${() => this._amountUp()} @pointercancel=${() => this._amountUp()}
-            @keydown=${(e: KeyboardEvent) => this._amountKey(e)}>${f.amount}<small>mL</small></span>
+          ${this._edit === "amount"
+            ? html`<span class="num">${this._editInput("amount", "Amount in millilitres", String(f.amount), { type: "number", mode: "numeric", cls: "amountedit" })}<small>mL</small></span>`
+            : html`<span class="num" role="spinbutton" tabindex="0" aria-label="Amount in millilitres" aria-valuenow=${f.amount}
+                title="Drag to adjust, tap to type"
+                @pointerdown=${(e: PointerEvent) => this._amountDown(e)} @pointermove=${(e: PointerEvent) => this._amountMove(e)}
+                @pointerup=${() => this._amountUp()} @pointercancel=${() => this._amountUp(false)}
+                @keydown=${(e: KeyboardEvent) => this._amountKey(e)}>${f.amount}<small>mL</small></span>`}
           <button class="step" aria-label="More" @click=${() => this._amountTo(f.amount + AMOUNT_STEP)}>+</button>
         </div></div>
       ${picks.length
@@ -481,7 +579,8 @@ export class JuniorEntrySheet extends LitElement {
   }
   _amountKey(ev: KeyboardEvent): void {
     if (!this._form) return;
-    if (ev.key === "ArrowUp") (ev.preventDefault(), this._amountTo(this._form.amount + AMOUNT_STEP));
+    if (ev.key === "Enter" || ev.key === " ") this._editKey(ev, "amount");
+    else if (ev.key === "ArrowUp") (ev.preventDefault(), this._amountTo(this._form.amount + AMOUNT_STEP));
     else if (ev.key === "ArrowDown") (ev.preventDefault(), this._amountTo(this._form.amount - AMOUNT_STEP));
   }
 
@@ -504,10 +603,13 @@ export class JuniorEntrySheet extends LitElement {
     let second: TemplateResult;
     if (f.spanMode === "end") {
       second = html`<div class="dtrow ${running ? "running" : ""}">${this._dateField(f, "end")}${this._timeField(f, "end")}</div>`;
+    } else if (this._edit === "dur") {
+      second = this._editInput("dur", "Duration", durationText(f.dur), { type: "text", cls: "timefield dur" });
     } else {
-      second = html`<div class="timefield dur" role="spinbutton" tabindex="0" aria-label="Duration"
+      second = html`<div class="timefield dur" role="spinbutton" tabindex="0" aria-label="Duration" title="Drag to adjust, tap to type"
         @pointerdown=${(e: PointerEvent) => this._durDown(e)} @pointermove=${(e: PointerEvent) => this._durMove(e)}
-        @pointerup=${() => this._durUp()} @pointercancel=${() => this._durUp()}>${durationText(f.dur)}</div>`;
+        @pointerup=${() => this._durUp()} @pointercancel=${() => this._durUp(false)}
+        @keydown=${(e: KeyboardEvent) => this._editKey(e, "dur")}>${durationText(f.dur)}</div>`;
     }
     return html`
       <div class="field"><div class="flabel">Start</div>
@@ -529,9 +631,15 @@ export class JuniorEntrySheet extends LitElement {
   _timeField(f: Form, which: "start" | "end"): TemplateResult {
     const v = (which === "start" ? f.start : f.end) ?? this._nowLocal();
     const running = which === "end" && f.end == null;
-    return html`<div class="timefield ${running ? "muted" : ""}" role="spinbutton" tabindex="0" aria-label=${which === "start" ? "Start time" : "End time"}
+    const label = which === "start" ? "Start time" : "End time";
+    // A text field, not <input type="time">: the Home Assistant Mac app (Catalyst) crashes opening its
+    // iOS wheel picker (UIPickerView is unsupported on Mac). The numeric keypad has no ":", so "1330" works too.
+    if (this._edit === which) return this._editInput(which, label, timePart(v), { type: "text", mode: "numeric", cls: "timefield" });
+    return html`<div class="timefield ${running ? "muted" : ""}" role="spinbutton" tabindex="0" aria-label=${label}
+      title="Drag to adjust, tap to type"
       @pointerdown=${(e: PointerEvent) => this._timeDown(e, which)} @pointermove=${(e: PointerEvent) => this._timeMove(e, which)}
-      @pointerup=${() => this._timeUp(which)} @pointercancel=${() => this._timeUp(which)}>${timePart(v)}</div>`;
+      @pointerup=${() => this._timeUp(which)} @pointercancel=${() => this._timeUp(which, false)}
+      @keydown=${(e: KeyboardEvent) => this._editKey(e, which)}>${timePart(v)}</div>`;
   }
 
   _journalBlock(f: Form): TemplateResult {
@@ -863,6 +971,40 @@ export class JuniorEntrySheet extends LitElement {
       }
       .timefield:focus-visible {
         box-shadow: 0 0 0 2px var(--primary-color);
+      }
+      .valedit {
+        box-sizing: border-box;
+        margin: 0;
+        font-family: inherit;
+        line-height: normal;
+        cursor: text;
+        touch-action: auto;
+        user-select: auto;
+        color-scheme: light dark;
+      }
+      .valedit.timefield {
+        width: 100%;
+        box-shadow: 0 0 0 2px var(--primary-color);
+      }
+      .amountedit {
+        width: 4.5ch;
+        padding: 0 4px;
+        font-size: inherit;
+        font-weight: inherit;
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+        color: var(--primary-text-color);
+        background: var(--secondary-background-color);
+        border: none;
+        border-radius: 8px;
+        outline: none;
+        box-shadow: 0 0 0 2px var(--primary-color);
+        -moz-appearance: textfield;
+      }
+      .amountedit::-webkit-inner-spin-button,
+      .amountedit::-webkit-outer-spin-button {
+        -webkit-appearance: none;
+        margin: 0;
       }
       .datefield {
         cursor: pointer;

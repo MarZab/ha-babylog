@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setTimeZone } from "../../src/babylog/common.js";
 import "../../src/babylog/entry-sheet.js";
-import { datePart, type JuniorEntrySheet, median, roundStep, timePart, withDate } from "../../src/babylog/entry-sheet.js";
+import { datePart, type JuniorEntrySheet, median, parseClock, roundStep, timePart, withDate, withTime } from "../../src/babylog/entry-sheet.js";
 import type { EntryRequest } from "../../src/babylog/entry-open.js";
 import type { Entry } from "../../src/babylog/types.js";
 import { mount, settle } from "../kit/fake-hass.js";
@@ -21,6 +21,14 @@ describe("entry-sheet helpers", () => {
     expect(datePart("2026-12-02T18:05")).toBe("2026-12-02");
     expect(withDate("2026-12-02T18:05", "2026-12-10")).toBe("2026-12-10T18:05");
     expect(withDate("2026-12-02", "2026-12-10")).toBe("2026-12-10T12:00"); // no time: noon
+    expect(withTime("2026-12-02T18:05", "07:40")).toBe("2026-12-02T07:40");
+  });
+
+  it("reads a typed clock time", () => {
+    expect(["7:05", "07:05", "7.05", "705", "0705", " 13:30 ", "1330", "7", "23:59"].map(parseClock)).toEqual(
+      ["07:05", "07:05", "07:05", "07:05", "07:05", "13:30", "13:30", "07:00", "23:59"],
+    );
+    expect(["", "24:00", "7:60", "abc", "12345", "1:5"].map(parseClock)).toEqual([null, null, null, null, null, null]);
   });
 
   it("takes a median and rounds to a step", () => {
@@ -71,6 +79,24 @@ const BOTTLES = {
   }),
 };
 
+/** Press a drag field and let go, moving `dy` px up on the way (0: a tap). */
+function press(target: HTMLElement, dy = 0): void {
+  target.setPointerCapture = () => undefined; // happy-dom has no pointer capture
+  target.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, clientY: 100 }));
+  if (dy) target.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, clientY: 100 - dy }));
+  target.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, clientY: 100 - dy }));
+}
+const spin = (el: JuniorEntrySheet, label: string): HTMLElement =>
+  $$(el, "[role=spinbutton]").find((x) => x.getAttribute("aria-label") === label)!;
+
+/** Type into the open edit input and press Enter. */
+async function typeIn(el: JuniorEntrySheet, value: string): Promise<void> {
+  const input = $<HTMLInputElement>(el, "input.valedit")!;
+  input.value = value;
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  await settle(el);
+}
+
 describe("junior-entry-sheet", () => {
   it("adds a bottle: the common amount and a median duration, no write until Save", async () => {
     const el = await sheet({ kind: "bottle", mode: "add", day: "2026-12-02" }, BOTTLES);
@@ -106,6 +132,71 @@ describe("junior-entry-sheet", () => {
     ]);
   });
 
+  it("types a time: a tap opens the field for editing, Enter applies it, Escape keeps the old one", async () => {
+    const entry: Entry = { id: "s1", kind: "sleep", at: "2026-12-02T12:00:00+00:00", end: "2026-12-02T13:30:00+00:00", date: "2026-12-02" };
+    const el = await sheet({ kind: "sleep", mode: "edit", entry });
+    const field = () => $$(el, "[role=spinbutton]").find((x) => x.getAttribute("aria-label") === "Start time")!;
+
+    press(field());
+    await settle(el);
+    let input = $<HTMLInputElement>(el, "input.valedit")!;
+    expect(input.value).toBe("12:00");
+    expect(input.type).toBe("text"); // never type=time: the Mac app crashes on its picker
+    input.value = "1120"; // the numeric keypad has no ":"
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await settle(el);
+    expect($(el, "input.valedit")).toBeNull();
+    expect(text(field())).toBe("11:20");
+
+    field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" })); // the keyboard opens it too
+    await settle(el);
+    input = $<HTMLInputElement>(el, "input.valedit")!;
+    input.value = "09:00";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await settle(el);
+    expect(text(field())).toBe("11:20"); // Escape: unchanged
+
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/update")[0]).toMatchObject({ at: "2026-12-02T11:20", end: "2026-12-02T13:30" });
+  });
+
+  it("types an amount: a tap opens it, Enter applies it; a drag only adjusts", async () => {
+    const el = await sheet({ kind: "bottle", mode: "add", day: "2026-12-02" }, BOTTLES);
+    press(spin(el, "Amount in millilitres"));
+    await settle(el);
+    expect($<HTMLInputElement>(el, "input.valedit")!.value).toBe("120");
+    await typeIn(el, "95");
+    expect(text($(el, ".num"))).toContain("95");
+    expect($$(el, ".pick")).toHaveLength(0); // a typed amount counts as chosen
+
+    press(spin(el, "Amount in millilitres"), 16); // two 8-px steps up
+    await settle(el);
+    expect($(el, "input.valedit")).toBeNull(); // a drag never opens the input
+    expect(text($(el, ".num"))).toContain("115");
+
+    press(spin(el, "Amount in millilitres"));
+    await settle(el);
+    await typeIn(el, "lots"); // unreadable: kept
+    expect(text($(el, ".num"))).toContain("115");
+  });
+
+  it("types a duration, which moves the end", async () => {
+    const entry: Entry = { id: "s1", kind: "sleep", at: "2026-12-02T12:00:00+00:00", end: "2026-12-02T13:30:00+00:00", date: "2026-12-02" };
+    const el = await sheet({ kind: "sleep", mode: "edit", entry });
+    $$<HTMLButtonElement>(el, ".segbtn")[1]!.click(); // Duration
+    await settle(el);
+    press(spin(el, "Duration"));
+    await settle(el);
+    expect($<HTMLInputElement>(el, "input.valedit")!.value).toBe("1h 30m");
+    await typeIn(el, "1h 45m");
+    expect(text(spin(el, "Duration"))).toBe("1h 45m");
+
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/update")[0]).toMatchObject({ at: "2026-12-02T12:00", end: "2026-12-02T13:45" });
+  });
+
   it("clears the end of a running session (the × beside the toggle)", async () => {
     const entry: Entry = { id: "s1", kind: "sleep", at: "2026-12-02T12:00:00+00:00", end: "2026-12-02T13:30:00+00:00", date: "2026-12-02" };
     const el = await sheet({ kind: "sleep", mode: "edit", entry });
@@ -129,6 +220,49 @@ describe("junior-entry-sheet", () => {
     expect(upd).toMatchObject({ entry_id: "F" });
     expect(upd.at).toBe("2026-12-02T14:00");
     expect(upd.end).toBe("2026-12-02T15:00"); // ends now
+  });
+
+  it("stops a feed started under a minute ago: asks the duration, which sets the start (end = now)", async () => {
+    const entry: Entry = { id: "F", kind: "bottle", at: "2026-12-02T14:59:30+00:00", end: null, date: "2026-12-02" };
+    const el = await sheet({ kind: "bottle", mode: "edit", entry, quick: true, endNow: true }, BOTTLES);
+    expect(spin(el, "Duration")).toBeTruthy(); // the Duration field, not an end time
+    expect(text(spin(el, "Duration"))).toBe("15m"); // the 30-day median
+    expect(text(spin(el, "Start time"))).toBe("14:45"); // now − duration
+
+    press(spin(el, "Duration"));
+    await settle(el);
+    await typeIn(el, "25");
+    expect(text(spin(el, "Start time"))).toBe("14:35"); // the start moves, the end stays now
+
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/update")[0]).toMatchObject({ entry_id: "F", at: "2026-12-02T14:35", end: "2026-12-02T15:00" });
+  });
+
+  it("stops a sleep started under a minute ago the same way; a typed start sets the duration", async () => {
+    const entry: Entry = { id: "S", kind: "sleep", at: "2026-12-02T14:59:50+00:00", end: null, date: "2026-12-02" };
+    const el = await sheet({ kind: "sleep", mode: "edit", entry, quick: true, endNow: true });
+    expect(text(spin(el, "Duration"))).toBe("15m"); // no history: the default
+    expect(text(spin(el, "Start time"))).toBe("14:45");
+
+    press(spin(el, "Start time"));
+    await settle(el);
+    await typeIn(el, "13:30");
+    expect(text(spin(el, "Duration"))).toBe("1h 30m"); // the end stays now
+
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/update")[0]).toMatchObject({ entry_id: "S", at: "2026-12-02T13:30", end: "2026-12-02T15:00" });
+  });
+
+  it("a stop a minute or more after the start keeps the end-time field, under More", async () => {
+    const entry: Entry = { id: "S", kind: "sleep", at: "2026-12-02T14:58:30+00:00", end: null, date: "2026-12-02" };
+    const el = await sheet({ kind: "sleep", mode: "edit", entry, quick: true, endNow: true });
+    expect(spin(el, "Start time")).toBeUndefined(); // timing folded away
+    $<HTMLButtonElement>(el, ".more-btn")!.click();
+    await settle(el);
+    expect(spin(el, "Duration")).toBeUndefined();
+    expect(text(spin(el, "End time"))).toBe("15:00");
   });
 
   it("deletes an entry after a confirm, with a toast to undo", async () => {

@@ -2,6 +2,17 @@
 
 All notable changes to Junior Baby Log are listed here. Versions follow [Semantic Versioning](https://semver.org/); pre-releases use Home Assistant's style (`1.0.0b1`, `1.0.0rc1`). `mise run release` releases a version; its section here becomes the GitHub release text.
 
+## 0.7.1
+
+- **Type values in the entry sheet**: tap the amount, a start or end time, or the duration to type
+  it (Enter or leaving the field applies it, Escape keeps the old value). Dragging still adjusts it
+  in steps.
+- **Sessions started late**: stopping a feed or sleep less than a minute after starting it now asks
+  for the duration (the usual one preselected), so the start time comes out right.
+- **Fix: the Home Assistant Mac app no longer crashes** when you edit a time in the entry sheet.
+  Times are typed into a plain text field ("7:05", "705", "1330") instead of the time picker the
+  Mac app cannot show.
+
 ## 0.7.0
 
 - **iPhone photos and videos**: HEIC photos and multi-picture (MPO) JPEGs from iPhones now upload
