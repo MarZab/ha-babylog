@@ -2,8 +2,9 @@ name: release-on-merge
 
 # This integration's own workflow (not from ha-integration-kit): it gates releases behind a pull
 # request. On a merge to main, if custom_components/<domain>/manifest.json names a version that has
-# no tag yet, it tags it vX.Y.Z. That tag drives the kit's release.yaml (CI -> build -> publish),
-# which is left exactly as the kit ships it.
+# no tag yet, it tags it vX.Y.Z, then calls the kit's release.yaml with that tag (CI -> build ->
+# publish) in the same run: a tag pushed with GITHUB_TOKEN starts no workflow, so the tag alone
+# would never be released. release.yaml is left exactly as the kit ships it.
 #
 # To release: open a PR that bumps the version in manifest.json (and any [tool.kit.release] stamp)
 # and adds the matching "## X.Y.Z" section to CHANGELOG.md. ci.yaml runs on the PR and is the gate;
@@ -21,6 +22,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # create and push the release tag
+    outputs:
+      tag: ${{ steps.manifest.outputs.tag }}
+      created: ${{ steps.tag.outputs.created }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] the tag job needs the token to push the tag
         with:
@@ -37,6 +41,7 @@ jobs:
           print(f"name={data['name']}")
           PY
       - name: Tag the release when manifest.json's version is new
+        id: tag
         env:
           TAG: ${{ steps.manifest.outputs.tag }}
           NAME: ${{ steps.manifest.outputs.name }}
@@ -49,3 +54,13 @@ jobs:
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               tag --annotate "${TAG}" --message "${NAME} ${TAG#v}"
           git push origin "${TAG}"
+          echo "created=true" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: tag
+    if: needs.tag.outputs.created == 'true'
+    permissions:
+      contents: write # release.yaml's publish job creates the GitHub release
+    uses: ./.github/workflows/release.yaml # zizmor: ignore[self-repository] GitHub documents ./ for a workflow in the same repository
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
