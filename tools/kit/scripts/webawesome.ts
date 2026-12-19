@@ -5,7 +5,7 @@
 // registered once per page, and every integration bundles its own copy. So a panel writes Web
 // Awesome's own names (<wa-button>, as in its docs) and the production build renames them, in
 // Web Awesome's files and in the panel's code, to the integration's: wa-button becomes
-// agenda-wa-button in agenda. Tests keep the plain names (there is no Home Assistant there).
+// pantry-wa-button in pantry. Tests keep the plain names (there is no Home Assistant there).
 //
 // Renamed: element names only, where they mean an element. Not --wa-* variables, .wa-* classes
 // or events (wa-show, and wa-select, which is also an element: events live in dist/events/).
@@ -23,7 +23,7 @@
 //
 // Home Assistant's own Web Awesome elements (frontend/src/kit/ha/: ha-button, ha-switch, ...,
 // Web Awesome's with the styles and defaults Home Assistant gives them) are renamed the same
-// way in the panel's code: <ha-button> becomes agenda-ha-button. Only those: other ha-* names
+// way in the panel's code: <ha-button> becomes pantry-ha-button. Only those: other ha-* names
 // are left alone.
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -89,7 +89,7 @@ const alternatives = (names: string[]) =>
   [...names].sort((a, b) => b.length - a.length).join("|") || "(?!)";
 
 /** The renames, for Web Awesome's and the kit's Home Assistant element names (without wa- and
- * ha-) and the prefix ("agenda-"). */
+ * ha-) and the prefix ("pantry-"). */
 export function renamer(elements: string[], prefix: string, ha: string[] = []) {
   const wa = alternatives(elements);
   const own = alternatives(ha);

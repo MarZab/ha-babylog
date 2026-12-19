@@ -26,7 +26,8 @@ release = "github-pr"
 # One block per CI service. No block: no CI (`mise run --jobs 1 "ci:*"` here).
 # [ci.github]: GitHub Actions; steps: GitHub's own features, each on its own: "hacs" (hacs.json
 #   and its validation), "codeql", "dependabot" (security updates only), "dependency_review",
-#   "scorecard" (OpenSSF Scorecard). New components start with all but "scorecard".
+#   "scorecard" (OpenSSF Scorecard), "windows" (the tasks, not the tests, on Windows). New
+#   components start with all but "scorecard" and "windows".
 [ci]
 checks = ["check", "oldest-ha", "hassfest"]
 weekly = ["stable", "beta"]

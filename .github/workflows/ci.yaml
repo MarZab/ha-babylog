@@ -2,7 +2,8 @@
 name: ci
 
 # Every ci:* task (the kit's, kit.toml's [ci] checks, and the component's in tools/tasks/ci/),
-# each a job of its own named as the task, and HACS's validation ([ci.github] steps: hacs).
+# each a job of its own named as the task, HACS's validation and the tasks on Windows
+# ([ci.github] steps: hacs, windows).
 # The first job lists them (tools/kit/scripts/ci_settings.py); a job with nothing to run is
 # skipped, which counts as passed where a check is required.
 # Run it by hand (Actions, Run workflow) to check against new hassfest or HACS rules without a push.
@@ -79,3 +80,24 @@ jobs:
       - uses: hacs/action@main # zizmor: ignore[unpinned-uses]
         with:
           category: integration
+
+  # The tasks on Windows (the `windows` step, off by default): setup, the task list, lint and
+  # kit:status, for a component whose contributors work there. Not the tests: Home Assistant's
+  # test dependencies do not all build on Windows.
+  windows:
+    needs: settings
+    if: contains(fromJSON(needs.settings.outputs.steps), 'windows')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - run: mise run setup -- --locked
+      - run: mise tasks
+      - run: mise run lint
+      - run: mise run kit:status

@@ -510,7 +510,7 @@ More: https://marzab.github.io/ha-integration-kit/testing/
 - Repository settings are in `kit.toml`: `repository` (links only), `release`, `[ci]` with
   `checks` and `weekly`, and `[ci.github]` with `steps`. Change one, then run `mise run kit:update`.
 - `steps`: `hacs`, `codeql`, `dependabot` (security updates only), `dependency_review`,
-  `scorecard`.
+  `scorecard`, `windows` (the last two off by default).
 - `mise run release <target>` is the only way the version changes. It starts on the default
   branch, up to date with origin, and needs the `## X.Y.Z` section in `CHANGELOG.md`.
 - `release`:
@@ -526,7 +526,8 @@ More: https://marzab.github.io/ha-integration-kit/testing/
 - CI runs each `ci:*` task (weekly: `weekly:*`) as a job: the kit's, chosen by `[ci]`, and the
   component's in `tools/tasks/ci/` and `tools/tasks/weekly/`. A new check is a task, not a workflow.
 - Actions are pinned by commit, except the HACS action. zizmor audits the workflows.
-- There is no Windows CI job: Home Assistant's test dependencies do not all build on Windows.
+- The `windows` step runs the tasks on Windows, never the tests: Home Assistant's test
+  dependencies do not all build there.
 - Data written by a newer version is never misread by an older one: a change it would misread
   raises the major `VERSION` or `SCHEMA_VERSION`, and a test opens the previous format.
 

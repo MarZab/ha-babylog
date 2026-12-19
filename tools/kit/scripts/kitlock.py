@@ -99,7 +99,7 @@ def features(root: Path) -> set[str]:
         if release == "github-pr":
             have.add("release_pr")
     else:
-        have -= {"hacs", "codeql", "dependabot", "dependency_review", "scorecard"}
+        have -= {"hacs", "codeql", "dependabot", "dependency_review", "scorecard", "windows"}
     if have & {"panel", "cards"}:
         have.add("frontend")
     if "panel" in have:

@@ -471,7 +471,14 @@ CHOICES: dict[str, tuple[str, ...]] = {
     "release": ("none", "tag", "github", "github-pr"),
     "ci.checks": ("check", "oldest-ha", "hassfest"),
     "ci.weekly": ("stable", "beta"),
-    "ci.github.steps": ("hacs", "codeql", "dependabot", "dependency_review", "scorecard"),
+    "ci.github.steps": (
+        "hacs",
+        "codeql",
+        "dependabot",
+        "dependency_review",
+        "scorecard",
+        "windows",
+    ),
 }
 
 
