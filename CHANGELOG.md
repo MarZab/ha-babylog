@@ -2,7 +2,7 @@
 
 All notable changes to Junior Baby Log are listed here. Versions follow [Semantic Versioning](https://semver.org/); pre-releases use Home Assistant's style (`1.0.0b1`, `1.0.0rc1`). `mise run release` releases a version; its section here becomes the GitHub release text.
 
-## 0.7.1
+## 0.7.2
 
 - **Type values in the entry sheet**: tap the amount, a start or end time, or the duration to type
   it (Enter or leaving the field applies it, Escape keeps the old value). Dragging still adjusts it
@@ -12,6 +12,13 @@ All notable changes to Junior Baby Log are listed here. Versions follow [Semanti
 - **Fix: the Home Assistant Mac app no longer crashes** when you edit a time in the entry sheet.
   Times are typed into a plain text field ("7:05", "705", "1330") instead of the time picker the
   Mac app cannot show.
+- Built on ha-integration-kit's coming 2026.12.2.2 (4865132). Fixed: a database upgrade that
+  kept failing made a new copy of the database on every retry of the setup; the retries now
+  reuse the first copy. Smaller fixes to the panel's base and to video errors (a missing file or
+  a bad bit rate is reported as a video error).
+- Releases are published from a pull request, and every change is checked on GitHub: the tests
+  on the supported and the oldest Home Assistant, hassfest, HACS, both end-to-end runs, CodeQL
+  and dependency review.
 
 ## 0.7.0
 
