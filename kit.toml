@@ -1,7 +1,18 @@
 # ha-integration-kit's settings for this component. It is this component's own file:
-# kit updates read it and keep it.
+# kit updates read it and keep it. Change a setting here, then `mise run kit:update` writes the
+# files it chooses (docs: Releases and CI).
 #
-# features: the kit's parts it uses: panel, database, grants, assist, entities, dev,
-# next_ha. Add one, then `mise run kit:update` writes its kit files. Features are not
-# removed: the update warns about kit files the component's code does not use.
-features = ["actions", "assist", "database", "dev", "http", "imaging", "next_ha", "panel", "video"]
+# features: the kit's parts it uses. Add one, then `mise run kit:update` writes its kit files.
+features = ["actions", "assist", "database", "dev", "http", "imaging", "panel", "video"]
+
+repository = "https://github.com/MarZab/ha-babylog"
+release = "github-pr"
+
+# CI runs every ci:* task (the kit's below, and this component's in tools/tasks/ci/) and weekly
+# every weekly:* task.
+[ci]
+checks = ["check", "oldest-ha", "hassfest"]
+weekly = ["stable", "beta"]
+
+[ci.github]
+steps = ["hacs", "codeql", "dependabot", "dependency_review"]

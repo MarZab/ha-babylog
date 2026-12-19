@@ -1,5 +1,6 @@
 #!/usr/bin/env -S uv run --no-project --quiet python
 # MISE description="End-to-end checks in the dev HA (--restart, --backup)"
+# MISE depends=["frontend:build"]
 """End-to-end checks for the babylog integration against the dev Home Assistant.
 
     mise run e2e [-- --restart | --backup | --setup-only]   (it starts the dev HA)
