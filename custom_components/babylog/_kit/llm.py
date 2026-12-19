@@ -44,8 +44,10 @@ from . import Need  # access= (the grants feature)
 
 
 def _grants() -> Any:
-    """access.py, there with the grants feature (an access= without it fails here)."""
-    return importlib.import_module(".access", __package__)
+    """access.py, there with the grants feature (an access= without it fails here). By its full
+    name: Home Assistant reports an import in the event loop as blocking unless that name is
+    already in sys.modules, and a relative name never is."""
+    return importlib.import_module(f"{__package__}.access")
 
 
 type ToolFunc = Callable[

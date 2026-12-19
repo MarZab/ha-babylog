@@ -15,7 +15,10 @@ class KitThemeCard extends LitElement {
 }
 customElements.define("kit-theme-card", KitThemeCard);
 
-const someDark = Object.keys(HA_THEME_DARK).find((k) => k.startsWith("--wa-color"))!;
+// a variable with a light value and a different dark one, so each comparison means something
+const someDark = Object.keys(HA_THEME_DARK).find(
+  (k) => k.startsWith("--wa-color") && HA_THEME_LIGHT[k] && HA_THEME_LIGHT[k] !== HA_THEME_DARK[k],
+)!;
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -34,10 +37,11 @@ async function card(parent: HTMLElement, dark = false): Promise<KitThemeCard> {
 
 describe("ThemeController", () => {
   it("sets what the page lacks, and leaves what it has", async () => {
+    expect(HA_THEME_LIGHT[someDark]).toBeTruthy();
     document.documentElement.style.setProperty("--ha-color-primary-50", "rebeccapurple");
     const el = await card(document.body.appendChild(document.createElement("div")));
     expect(el.style.getPropertyValue("--ha-color-primary-50")).toBe("");
-    expect(el.style.getPropertyValue(someDark)).toBe(HA_THEME_LIGHT[someDark] ?? "");
+    expect(el.style.getPropertyValue(someDark)).toBe(HA_THEME_LIGHT[someDark]);
   });
 
   it("reads what the page lacks from the page, not from the first card's parent", async () => {
@@ -75,6 +79,6 @@ describe("ThemeController", () => {
     expect(el.style.getPropertyValue(someDark)).toBe(HA_THEME_DARK[someDark]);
     el.hass = { themes: { darkMode: false } };
     await el.updateComplete;
-    expect(el.style.getPropertyValue(someDark)).toBe(HA_THEME_LIGHT[someDark] ?? "");
+    expect(el.style.getPropertyValue(someDark)).toBe(HA_THEME_LIGHT[someDark]);
   });
 });

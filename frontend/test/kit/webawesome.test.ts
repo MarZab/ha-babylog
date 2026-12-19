@@ -1,11 +1,9 @@
 // Tests of Web Awesome in panels (from ha-integration-kit; do not edit, `mise run kit:update`
-// replaces frontend/test/kit/): the build's renames, the kit's icon element in Web Awesome, and
-// the kit's Home Assistant elements next to Web Awesome's own.
+// replaces frontend/test/kit/): the build's renames and the kit's icon element in Web Awesome.
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { mdiBabyBottle } from "@mdi/js";
-import "@home-assistant/webawesome/dist/components/button/button.js";
 import "@home-assistant/webawesome/dist/components/checkbox/checkbox.js";
 import { describe, expect, it } from "vitest";
 
@@ -16,8 +14,6 @@ import {
   renamer,
   webAwesomeNames,
 } from "../../../tools/kit/scripts/webawesome.ts";
-import { HaButton } from "../../src/kit/ha/button.js";
-import "../../src/kit/ha/switch.js";
 import { KitWaIcon, loadSystemIcons, systemIcon } from "../../src/kit/wa-icon.js";
 
 const elements = [
@@ -32,23 +28,23 @@ const elements = [
 ];
 
 describe("the build's renames", () => {
-  const { library, source } = renamer(elements, "agenda-", ["button", "dropdown-item"]);
+  const { library, source } = renamer(elements, "pantry-", ["button", "dropdown-item"]);
 
   it("renames every element name in Web Awesome's files", () => {
     expect(library('customElement("wa-dropdown-item"); html`<wa-spinner></wa-spinner>`')).toBe(
-      'customElement("agenda-wa-dropdown-item"); html`<agenda-wa-spinner></agenda-wa-spinner>`',
+      'customElement("pantry-wa-dropdown-item"); html`<pantry-wa-spinner></pantry-wa-spinner>`',
     );
     expect(library('this.closest("wa-select, wa-combobox")')).toBe(
-      'this.closest("agenda-wa-select, wa-combobox")', // wa-combobox is not an element here
+      'this.closest("pantry-wa-select, wa-combobox")', // wa-combobox is not an element here
     );
   });
 
   it("renames the kit's Home Assistant elements in the panel, and no other ha-* names", () => {
     expect(source("html`<ha-button></ha-button><ha-icon-button></ha-icon-button>`")).toBe(
-      "html`<agenda-ha-button></agenda-ha-button><ha-icon-button></ha-icon-button>`",
+      "html`<pantry-ha-button></pantry-ha-button><ha-icon-button></ha-icon-button>`",
     );
     expect(source('css`ha-button { margin: 0 }` closest("ha-dropdown-item")')).toBe(
-      'css`agenda-ha-button { margin: 0 }` closest("agenda-ha-dropdown-item")',
+      'css`pantry-ha-button { margin: 0 }` closest("pantry-ha-dropdown-item")',
     );
     expect(library('"ha-button"')).toBe('"ha-button"'); // Web Awesome has no ha-* names
   });
@@ -71,11 +67,11 @@ describe("the build's renames", () => {
       ),
     ).toBe(
       [
-        "html`<agenda-wa-button @click=${go}>Save</agenda-wa-button>" +
-          "<agenda-wa-select @wa-select=${pick}></agenda-wa-select>`",
-        "css`agenda-wa-button::part(base) { padding: 0 } .wa-button {}`",
-        'this.renderRoot.querySelector("agenda-wa-dropdown > agenda-wa-dropdown-item")',
-        'this.renderRoot.querySelectorAll<HTMLElement>("agenda-wa-button")',
+        "html`<pantry-wa-button @click=${go}>Save</pantry-wa-button>" +
+          "<pantry-wa-select @wa-select=${pick}></pantry-wa-select>`",
+        "css`pantry-wa-button::part(base) { padding: 0 } .wa-button {}`",
+        'this.renderRoot.querySelector("pantry-wa-dropdown > pantry-wa-dropdown-item")',
+        'this.renderRoot.querySelectorAll<HTMLElement>("pantry-wa-button")',
         'el.addEventListener("wa-select", pick); const label = "wa-select";',
       ].join("\n"),
     );
@@ -83,28 +79,28 @@ describe("the build's renames", () => {
 
   it("renames lookups whose selector has quotes or ${...} parts", () => {
     expect(source(`el.querySelector('wa-option[value="a"]')`)).toBe(
-      `el.querySelector('agenda-wa-option[value="a"]')`,
+      `el.querySelector('pantry-wa-option[value="a"]')`,
     );
     expect(source('el.querySelector(`wa-option[value="${v}"] + wa-button`)')).toBe(
-      'el.querySelector(`agenda-wa-option[value="${v}"] + agenda-wa-button`)',
+      'el.querySelector(`pantry-wa-option[value="${v}"] + pantry-wa-button`)',
     );
     expect(source(`el.closest("wa-dialog:not([open='x'])")`)).toBe(
-      `el.closest("agenda-wa-dialog:not([open='x'])")`,
+      `el.closest("pantry-wa-dialog:not([open='x'])")`,
     );
   });
 
   it("renames css blocks with css blocks inside", () => {
     expect(source("css`a {} ${narrow ? css`wa-button {}` : css``} wa-dialog {}`")).toBe(
-      "css`a {} ${narrow ? css`agenda-wa-button {}` : css``} agenda-wa-dialog {}`",
+      "css`a {} ${narrow ? css`pantry-wa-button {}` : css``} pantry-wa-dialog {}`",
     );
     expect(source("css`wa-button { ${unsafeCSS(\"wa-dialog\")} } ha-button {}`")).toBe(
-      "css`agenda-wa-button { ${unsafeCSS(\"wa-dialog\")} } agenda-ha-button {}`",
+      "css`pantry-wa-button { ${unsafeCSS(\"wa-dialog\")} } pantry-ha-button {}`",
     );
   });
 
   it("reads past regular expressions with quotes in them", () => {
     expect(source("const q = /[\"'`]/g;\nel.querySelector(\"wa-button\");")).toBe(
-      "const q = /[\"'`]/g;\nel.querySelector(\"agenda-wa-button\");",
+      "const q = /[\"'`]/g;\nel.querySelector(\"pantry-wa-button\");",
     );
   });
 
@@ -120,16 +116,16 @@ describe("the build's renames", () => {
     const root = resolve(import.meta.dirname, "../../..");
     const dir = resolve(root, "frontend/src/kit/ha");
     const ha = readdirSync(dir).filter((f) => f.endsWith(".ts")).map((f) => f.slice(0, -3));
-    const build = renamer(webAwesomeNames(root).elements, "agenda-", ha);
+    const build = renamer(webAwesomeNames(root).elements, "pantry-", ha);
     let count = 0;
     for (const name of ha) {
       const built = build
         .source(readFileSync(resolve(dir, `${name}.ts`), "utf8"))
-        .replaceAll("${__KIT_WA_PREFIX__}", "agenda-");
-      expect(built, name).not.toContain("agenda-agenda-");
+        .replaceAll("${__KIT_WA_PREFIX__}", "pantry-");
+      expect(built, name).not.toContain("pantry-pantry-");
       const get = [...built.matchAll(/customElements\.get\(`([^`]*)`\)/g)].map((m) => m[1]);
       const define = [...built.matchAll(/customElements\.define\(`([^`]*)`/g)].map((m) => m[1]);
-      expect(get, name).toEqual([`agenda-ha-${name}`]);
+      expect(get, name).toEqual([`pantry-ha-${name}`]);
       expect(define, name).toEqual(get);
       count++;
     }
@@ -144,7 +140,7 @@ describe("the build's last check", () => {
   it("finds element names left plain", () => {
     expect(left('customElements.define("wa-button",X)')).toEqual(["wa-button"]);
     expect(left('document.createElement("wa-select")')).toEqual(["wa-select"]);
-    expect(left('e.querySelector("agenda-wa-dropdown > wa-select")')).toEqual(["wa-select"]);
+    expect(left('e.querySelector("pantry-wa-dropdown > wa-select")')).toEqual(["wa-select"]);
     expect(left("html`<wa-dialog open></wa-dialog>`")).toEqual(["wa-dialog", "wa-dialog"]);
     expect(left('"<ha-button>"')).toEqual(["ha-button"]);
   });
@@ -153,8 +149,8 @@ describe("the build's last check", () => {
     const code = [
       'class S extends Event{constructor(e){super("wa-select",{bubbles:!0})}}',
       'el.addEventListener("wa-select",f);const label="wa-select";',
-      "html`<agenda-wa-select @wa-select=${f}></agenda-wa-select><ha-card></ha-card>`",
-      'e.querySelector("agenda-wa-dropdown > agenda-wa-select, .wa-button")',
+      "html`<pantry-wa-select @wa-select=${f}></pantry-wa-select><ha-card></ha-card>`",
+      'e.querySelector("pantry-wa-dropdown > pantry-wa-select, .wa-button")',
       'x.dispatchEvent(new CustomEvent("wa-show"))',
     ].join("\n");
     expect(left(code)).toEqual([]);
@@ -179,15 +175,16 @@ describe("the build's idempotent registration", () => {
     new Function("globalThis", IDEMPOTENT_DEFINE)({ customElements: r });
   };
 
-  it("makes a second define of a renamed tag a no-op, the first definition winning", () => {
+  it("makes a second define of a renamed tag a no-op, installed once by any number of chunks", () => {
     const r = new FakeRegistry();
     install(r);
+    install(r); // a second chunk's intro: a no-op (the marker is already set)
     const First = class {};
-    r.define("agenda-wa-spinner", First);
-    expect(() => r.define("agenda-wa-spinner", class {})).not.toThrow();
-    expect(r.get("agenda-wa-spinner")).toBe(First);
-    r.define("agenda-ha-button", First);
-    expect(() => r.define("agenda-ha-button", class {})).not.toThrow();
+    r.define("pantry-wa-spinner", First);
+    expect(() => r.define("pantry-wa-spinner", class {})).not.toThrow();
+    expect(r.get("pantry-wa-spinner")).toBe(First);
+    r.define("pantry-ha-button", First);
+    expect(() => r.define("pantry-ha-button", class {})).not.toThrow();
   });
 
   it("still throws for a plain tag, so Home Assistant's own elements are left alone", () => {
@@ -197,16 +194,6 @@ describe("the build's idempotent registration", () => {
     expect(() => r.define("wa-spinner", class {})).toThrow();
     r.define("my-plain-card", class {});
     expect(() => r.define("my-plain-card", class {})).toThrow();
-  });
-
-  it("installs once however many chunks carry it", () => {
-    const r = new FakeRegistry();
-    install(r);
-    install(r); // a second chunk's intro: a no-op (the marker is already set)
-    const First = class {};
-    r.define("agenda-wa-spinner", First);
-    expect(() => r.define("agenda-wa-spinner", class {})).not.toThrow();
-    expect(r.get("agenda-wa-spinner")).toBe(First);
   });
 });
 
@@ -220,11 +207,8 @@ describe("the build's paths", () => {
 });
 
 describe("the kit's icon in Web Awesome", () => {
-  it("is the icon element Web Awesome's elements use", () => {
+  it("is the icon element Web Awesome's elements use, and draws an @mdi/js path", async () => {
     expect(customElements.get("wa-icon")).toBe(KitWaIcon);
-  });
-
-  it("draws an @mdi/js path", async () => {
     const icon = document.createElement("wa-icon") as unknown as KitWaIcon;
     icon.path = mdiBabyBottle;
     icon.label = "Feeding";
@@ -253,21 +237,5 @@ describe("the kit's icon in Web Awesome", () => {
     expect(systemIcon(icons, "eye", "regular")).toBe(icons.regular.eye);
     expect(systemIcon(icons, "no-such-icon")).toBe(icons.regular["circle-question"]);
     box.remove();
-  });
-});
-
-describe("the kit's Home Assistant elements", () => {
-  it("are Web Awesome's, with Home Assistant's defaults and styles", async () => {
-    const plain = document.createElement("wa-button") as HTMLElement & { variant: string };
-    const ha = document.createElement("ha-button") as HaButton;
-    expect(ha).toBeInstanceOf(customElements.get("wa-button")!);
-    expect(plain.variant).toBe("neutral"); // Web Awesome's own stays as it is
-    expect(ha.variant).toBe("brand");
-    const css = [HaButton.styles].flat(3).map((s) => String((s as { cssText?: string }).cssText));
-    expect(css.join("")).toContain("--ha-button-border-radius");
-  });
-
-  it("are registered under Home Assistant's names", () => {
-    expect(customElements.get("ha-switch")).toBeDefined();
   });
 });

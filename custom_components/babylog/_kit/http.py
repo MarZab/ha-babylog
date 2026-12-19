@@ -77,7 +77,7 @@ _CHUNK: Final = 1024 * 1024
 # importlib (not `from . import access`) keeps it invisible to mypy in a component without the
 # grants feature, where there is no access.py to resolve statically.
 try:
-    _access: Any = importlib.import_module(".access", __package__)
+    _access: Any = importlib.import_module(f"{__package__}.access")
 except ImportError:
     _access = None
 

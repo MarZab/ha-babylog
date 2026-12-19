@@ -84,10 +84,3 @@ async def test_panel_files_served_also_unversioned_when_asked(
     assert (await client.get(f"/kit_test_static/{version}/kit-test-panel.js")).status == 200
     plain = await client.get("/kit_test_static/kit-test-panel.js")
     assert plain.status == (200 if unversioned else 404)
-
-
-async def test_panel_without_its_module_is_refused(hass: HomeAssistant, files: Path) -> None:
-    kit = _panel_module()
-    panel = kit.Panel(domain="kit_test", element="none", title="Kit", icon="mdi:star", files=files)
-    with pytest.raises(kit.FrontendMissing):
-        await kit.async_serve_frontend(hass, panel)

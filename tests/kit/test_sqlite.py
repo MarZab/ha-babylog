@@ -68,6 +68,27 @@ def test_an_older_database_is_copied_then_upgraded(tmp_path: Path) -> None:
     assert _query(copy, "SELECT name FROM items") == [("kept",)]
 
 
+def test_a_retried_upgrade_makes_one_copy(tmp_path: Path) -> None:
+    """Home Assistant retries a failed setup: every try of the same upgrade uses the first
+    try's copy, until the database changes."""
+    path = tmp_path / "kit.db"
+    _make_v1(path)
+    broken = {2: UPGRADES[2], 3: "ALTER TABLE missing ADD COLUMN done INT;"}
+    for _ in range(3):
+        with pytest.raises(sqlite3.OperationalError):
+            _sqlite().open_database(path, 3, V3, broken)
+    assert len(list(tmp_path.glob("kit.schema1.*.db"))) == 1
+    conn = sqlite3.connect(path)
+    conn.execute("INSERT INTO items (name) VALUES ('later')")
+    conn.commit()
+    conn.close()
+    _sqlite().open_database(path, 3, V3, UPGRADES).close()  # changed since: a copy of its own
+    rows = sorted(
+        _query(copy, "SELECT name FROM items") for copy in tmp_path.glob("kit.schema1.*.db")
+    )
+    assert rows == [[("kept",)], [("kept",), ("later",)]]
+
+
 def test_upgrades_can_be_a_function_of_the_old_version(tmp_path: Path) -> None:
     path = tmp_path / "kit.db"
     _make_v1(path)

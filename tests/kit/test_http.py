@@ -16,9 +16,10 @@ from typing import Any
 from aiohttp import FormData, web
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components import persistent_notification, websocket_api
-from homeassistant.components.http import HomeAssistantView
+from homeassistant.components.http import KEY_HASS_REFRESH_TOKEN_ID, HomeAssistantView
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.http import current_request
 from homeassistant.setup import async_setup_component
 import probatio
 import pytest
@@ -244,40 +245,6 @@ async def test_signed_urls_are_reused_and_expire(
 ) -> None:
     kit = views
 
-    @websocket_api.websocket_command({probatio.Required("type"): "kit_test/sign"})
-    @websocket_api.async_response
-    async def sign(
-        hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        url = kit.signed_url(hass, "/api/kit_test/signed", lifetime=timedelta(minutes=10))
-        connection.send_result(msg["id"], {"url": url})
-
-    websocket_api.async_register_command(hass, sign)
-    ws = await hass_ws_client(hass)
-
-    async def signed() -> str:
-        await ws.send_json_auto_id({"type": "kit_test/sign"})
-        return str((await ws.receive_json())["result"]["url"])
-
-    url = await signed()
-    browser = await hass_client_no_auth()  # an <img>: no Authorization header
-    assert (await browser.get(url)).status == 200
-    freezer.tick(timedelta(minutes=4))
-    assert await signed() == url  # the same URL: the browser's cache holds
-    freezer.tick(timedelta(minutes=2))
-    newer = await signed()
-    assert newer != url
-    freezer.tick(timedelta(minutes=5))
-    assert (await browser.get(url)).status == 403  # expired: not a failed login
-    assert (await browser.get(newer)).status == 200
-    assert not _login_failures(hass)
-
-
-async def test_a_signed_url_is_reused_only_for_the_same_lifetime(
-    hass: HomeAssistant, views: Any, hass_ws_client: WebSocketGenerator
-) -> None:
-    kit = views
-
     @websocket_api.websocket_command(
         {probatio.Required("type"): "kit_test/sign", probatio.Required("minutes"): int}
     )
@@ -292,13 +259,40 @@ async def test_a_signed_url_is_reused_only_for_the_same_lifetime(
     websocket_api.async_register_command(hass, sign)
     ws = await hass_ws_client(hass)
 
-    async def signed(minutes: int) -> str:
+    async def signed(minutes: int = 10) -> str:
         await ws.send_json_auto_id({"type": "kit_test/sign", "minutes": minutes})
         return str((await ws.receive_json())["result"]["url"])
 
-    short = await signed(10)
-    assert await signed(10) == short
-    assert await signed(24 * 60) != short  # a day: not the URL that expires in ten minutes
+    url = await signed()
+    assert await signed(24 * 60) != url  # a day: not the URL that expires in ten minutes
+    browser = await hass_client_no_auth()  # an <img>: no Authorization header
+    assert (await browser.get(url)).status == 200
+    freezer.tick(timedelta(minutes=4))
+    assert await signed() == url  # the same URL: the browser's cache holds
+    freezer.tick(timedelta(minutes=2))
+    newer = await signed()
+    assert newer != url
+    freezer.tick(timedelta(minutes=5))
+    assert (await browser.get(url)).status == 403  # expired: not a failed login
+    assert (await browser.get(newer)).status == 200
+    assert not _login_failures(hass)
+
+
+async def test_signed_urls_remember_at_most_signed_max_and_the_oldest_goes(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The signed URLs kept for reuse are capped (_SIGNED_MAX): past it the least recently given
+    one is forgotten; one given again counts as new."""
+    kit = _kit()
+    monkeypatch.setattr(kit, "_SIGNED_MAX", 3)
+    asker = current_request.set({KEY_HASS_REFRESH_TOKEN_ID: "token-1"})  # type: ignore[arg-type]
+    try:
+        for name in ("a", "b", "c", "a", "d"):  # "a" again: now "b" is the oldest
+            kit.signed_url(hass, f"/api/kit_test/{name}")
+    finally:
+        current_request.reset(asker)
+    kept = [path for _token, path, _lifetime in hass.data[kit._SIGNED]]
+    assert kept == ["/api/kit_test/c", "/api/kit_test/a", "/api/kit_test/d"]
 
 
 def test_tokens_and_access_together_are_refused() -> None:

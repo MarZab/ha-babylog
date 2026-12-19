@@ -1,0 +1,11 @@
+#!/usr/bin/env -S uv run --no-project --quiet python
+# MISE description="CI: end-to-end checks, with a restart"
+"""A CI check (CI runs every ci:* task as a job): mise run e2e -- --restart."""
+
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "kit" / "scripts"))
+import kit  # noqa: E402
+
+kit.run("mise", "run", "e2e", "--", "--restart")

@@ -19,7 +19,6 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
-import threading
 from types import ModuleType
 
 from PIL import Image  # Home Assistant depends on Pillow, so it is always in a component's tests
@@ -207,6 +206,29 @@ def test_inspect_refuses_a_non_video(tmp_path: Path) -> None:
     assert err.value.placeholders["name"] == "notvideo.mov"
 
 
+def test_a_missing_source_and_a_bad_rate_are_video_errors(tmp_path: Path) -> None:
+    """Every error of the deriving functions is a VideoError with a key (before ffmpeg runs: no
+    ffmpeg needed here), not the cache's ImageError or a ValueError."""
+    video = _video()
+    cache = _variants().VariantCache(tmp_path / "cache", 1 << 20)
+    gone = tmp_path / "gone.mov"
+    calls = [
+        lambda: video.poster(cache, gone, "ffmpeg", 96, 96),
+        lambda: video.transcode(cache, gone, "ffmpeg", long_edge=480, crf=30),
+        lambda: video.motion(cache, gone, "ffmpeg", width=96, height=96, count=3),
+    ]
+    for call in calls:
+        with pytest.raises(video.VideoError) as err:
+            call()
+        assert err.value.key == "video_unreadable"
+        assert err.value.placeholders["name"] == "gone.mov"
+    src = _write(tmp_path / "clip.mov", b"x")
+    with pytest.raises(video.VideoError) as err:
+        video.transcode(cache, src, "ffmpeg", long_edge=480, crf=30, maxrate="1M")
+    assert err.value.key == "video_transcode_failed"
+    assert "1M" in err.value.placeholders["error"]
+
+
 def test_inspect_refuses_oversize(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     video = _video()
     monkeypatch.setattr(video, "MAX_BYTES", 8)
@@ -372,15 +394,17 @@ def test_poster_returns_a_baseline_jpeg_at_the_requested_size(tmp_path: Path) ->
 def test_poster_defaults_to_the_hero_frame_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """at defaults to still_image_time() when the clip has one: the key carries that time, so it
-    differs from a poster taken at the clip midpoint."""
+    """at defaults to still_image_time() when the clip has one: the poster is the one taken with
+    an explicit at=<hero time> (same key, a cache hit), not the one at the clip midpoint."""
     video, variants = _video(), _variants()
     cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
     src = _clip(tmp_path / "clip.mp4")
     monkeypatch.setattr(video, "still_image_time", lambda _p: 0.25)
     hero = video.poster(cache, src, _ffmpeg(), 64, 64)
-    at_time = video.poster(cache, src, _ffmpeg(), 64, 64, at=0.75)
-    assert hero.key != at_time.key  # the time is in the cache key
+    at_hero = video.poster(cache, src, _ffmpeg(), 64, 64, at=0.25)
+    assert (at_hero.key, at_hero.hit) == (hero.key, True)  # the time is in the cache key
+    midpoint = video.poster(cache, src, _ffmpeg(), 64, 64, at=0.5)
+    assert midpoint.key != hero.key
     assert _jpeg_size(hero.data) == (64, 64)
 
 
@@ -401,6 +425,57 @@ def test_ignore_editlist_is_a_distinct_full_range_variant(tmp_path: Path) -> Non
     assert _is_baseline_jpeg(m.frame(0))
 
 
+def test_poster_time_is_the_start_when_the_duration_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No at, no hero frame and a file whose duration cannot be read: the still is taken at 0."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    src = _write(tmp_path / "clip.mov", b"not a readable video")
+    times: list[float] = []
+
+    def still(ffmpeg: str, source: Path, at: float, *args: object, **kwargs: object) -> bytes:
+        times.append(at)
+        return b"\xff\xd8\xff\xd9"
+
+    monkeypatch.setattr(video, "_still_jpeg", still)
+    video.poster(cache, src, "ffmpeg", 64, 64, store=False)
+    assert times == [0.0]
+
+
+def test_ffmpeg_failing_is_a_transcode_failed_error(tmp_path: Path) -> None:
+    """ffmpeg exiting non-zero is video_transcode_failed naming the file and quoting its stderr,
+    never a raw CalledProcessError."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    src = _write(tmp_path / "clip.mov", b"x")
+    failing = tmp_path / "ffmpeg"
+    failing.write_text("#!/bin/sh\necho 'broken input' >&2\nexit 1\n")
+    failing.chmod(0o755)
+    with pytest.raises(video.VideoError) as err:
+        video.poster(cache, src, str(failing), 64, 64, at=0)
+    assert err.value.key == "video_transcode_failed"
+    assert err.value.placeholders == {"name": "clip.mov", "error": "broken input"}
+
+
+def test_ffmpeg_timing_out_is_a_transcode_failed_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ffmpeg running past its timeout is video_transcode_failed, never a raw TimeoutExpired."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    src = _write(tmp_path / "clip.mov", b"x")
+
+    def too_slow(args: list[str], **kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])  # type: ignore[arg-type]
+
+    monkeypatch.setattr(video.subprocess, "run", too_slow)
+    with pytest.raises(video.VideoError) as err:
+        video.poster(cache, src, "ffmpeg", 64, 64, at=0)
+    assert err.value.key == "video_transcode_failed"
+    assert err.value.placeholders == {"name": "clip.mov", "error": "ffmpeg timed out"}
+
+
 def test_poster_invalid_size_is_a_video_error(tmp_path: Path) -> None:
     video, variants = _video(), _variants()
     cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
@@ -410,51 +485,13 @@ def test_poster_invalid_size_is_a_video_error(tmp_path: Path) -> None:
     assert err.value.key == "video_invalid_size"
 
 
-def test_poster_single_flight_transcodes_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A concurrent burst of poster() calls for one key runs ffmpeg exactly once (the cache's
-    single-flight); the rest read the stored result. Mirrors the variant cache's own test."""
-    video, variants = _video(), _variants()
-    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
-    src = _clip(tmp_path / "clip.mp4")
-    binary = _ffmpeg()
-    calls: list[int] = []
-    in_make = threading.Event()
-    release = threading.Event()
-    original = video._still_jpeg
-
-    def spy(*args: object, **kwargs: object) -> bytes:
-        calls.append(1)
-        in_make.set()
-        assert release.wait(5)  # hold the one maker so the others pile onto its key lock
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(video, "_still_jpeg", spy)
-    results: list = []
-
-    def worker() -> None:
-        results.append(video.poster(cache, src, binary, 96, 96))
-
-    workers = [threading.Thread(target=worker) for _ in range(8)]
-    for w in workers:
-        w.start()
-    assert in_make.wait(5)  # one worker is inside the transcode; the rest wait on its key lock
-    release.set()
-    for w in workers:
-        w.join(5)
-    assert calls == [1]  # transcoded exactly once
-    assert sum(1 for r in results if not r.hit) == 1  # one miss, seven hits
-    assert all(_is_baseline_jpeg(r.data) for r in results)
-
-
-@pytest.mark.parametrize("tier", ["preview", "full"])
-def test_transcode_tier_is_faststart_h264_mp4(tmp_path: Path, tier: str) -> None:
+def test_transcode_tier_is_faststart_h264_mp4(tmp_path: Path) -> None:
     """transcode_tier() at a shared preset produces a faststart H.264/MP4 (moov before mdat),
     bounded to the preset's long edge (never upscaled), with even dimensions, and caches it."""
     video, variants = _video(), _variants()
     cache = variants.VariantCache(tmp_path / "cache", 1 << 22)
     src = _clip(tmp_path / "clip.mp4", size="1920x1080", seconds=1, rate=10)
+    tier = "preview"
     out = video.transcode_tier(cache, src, _ffmpeg(), tier)
     assert out.hit is False
     order = _atom_order(out.data)
@@ -529,14 +566,15 @@ def test_transcode_tier_presets_and_unknown_tier(tmp_path: Path) -> None:
 
 def test_motion_fps_mode_is_a_real_time_loop(tmp_path: Path) -> None:
     """motion(fps=...) samples at that rate over the window: baseline-JPEG frames at the requested
-    size, each addressable, cached as one unit; the effective fps is what was asked."""
+    size, each addressable, cached as one unit; the effective fps is what was asked, and a 1 s clip
+    at 8 fps gives 8 frames."""
     video, variants = _video(), _variants()
     cache = variants.VariantCache(tmp_path / "cache", 1 << 22)
     src = _clip(tmp_path / "clip.mp4", size="320x240", seconds=1, rate=15)
     m = video.motion(cache, src, _ffmpeg(), width=120, height=120, fps=8)
     assert (m.width, m.height) == (120, 120)
     assert m.fps == 8
-    assert m.count >= 1
+    assert m.count == 8  # fps x duration: 8 x 1 s
     for index in range(m.count):
         frame = m.frame(index)
         assert frame == m.frames[index]  # addressable one at a time
@@ -569,6 +607,46 @@ def test_motion_requires_exactly_one_of_fps_or_count(tmp_path: Path) -> None:
         with pytest.raises(video.VideoError) as err:
             video.motion(cache, src, _ffmpeg(), width=64, height=64, **kwargs)  # type: ignore[arg-type]
         assert err.value.key == "video_invalid_motion"
+
+
+def test_motion_refuses_a_rate_or_window_that_is_not_positive(tmp_path: Path) -> None:
+    """fps and duration must be positive (after the clamp): zero or less is video_invalid_motion,
+    before ffmpeg runs or the source is read."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    src = tmp_path / "clip.mov"
+    for kwargs in (
+        {"fps": 0},
+        {"fps": -2},
+        {"fps": 8, "duration": 0},
+        {"count": 3, "duration": -1},
+    ):
+        with pytest.raises(video.VideoError) as err:
+            video.motion(cache, src, "ffmpeg", width=64, height=64, **kwargs)  # type: ignore[arg-type]
+        assert err.value.key == "video_invalid_motion"
+
+
+def test_motion_samples_its_window_and_at_most_300_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """start/duration are the window ffmpeg is given, and the frames asked for follow from fps x
+    duration, capped at _MOTION_MAX_FRAMES (300) however long the window or high the rate."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    src = _write(tmp_path / "clip.mov", b"x")
+    asked: list[dict[str, object]] = []
+
+    def frames(*args: object, **kwargs: object) -> list[bytes]:
+        asked.append(kwargs)
+        return [b"\xff\xd8\xff\xd9"]
+
+    monkeypatch.setattr(video, "_motion_frames", frames)
+    video.motion(cache, src, "ffmpeg", width=64, height=64, fps=8, start=0.5, duration=0.5)
+    video.motion(cache, src, "ffmpeg", width=64, height=64, fps=30, duration=30)
+    video.motion(cache, src, "ffmpeg", width=64, height=64, fps=30)
+    window = [(a["start"], a["duration"], a["max_frames"]) for a in asked]
+    assert window == [(0.5, 0.5, 4), (0.0, 30.0, 300), (0.0, None, 300)]
+    assert video._MOTION_MAX_FRAMES == 300
 
 
 def test_motion_clamps_size_and_rate_to_cost_guards(

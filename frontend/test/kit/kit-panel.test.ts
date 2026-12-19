@@ -30,6 +30,16 @@ class KitTestPanel extends KitPanel {
 }
 customElements.define("kit-test-panel", KitTestPanel);
 
+class KitLivePanel extends KitTestPanel {
+  protected async firstHass() {
+    await super.firstHass();
+    this.subscribe<{ value: number }>({ type: "kit_test/subscribe" }, (data) => {
+      this.value = data.value;
+    });
+  }
+}
+customElements.define("kit-live-panel", KitLivePanel);
+
 class KitHooksPanel extends KitPanel {
   protected heading() {
     return html`<b id="heading">Mine</b>`;
@@ -53,12 +63,32 @@ class KitHooksPanel extends KitPanel {
 }
 customElements.define("kit-hooks-panel", KitHooksPanel);
 
+class KitReconnectPanel extends KitTestPanel {
+  reconnects = 0;
+
+  protected async reconnected() {
+    this.reconnects++; // one-time setup stays done: only refresh
+  }
+}
+customElements.define("kit-reconnect-panel", KitReconnectPanel);
+
+class KitLayoutPanel extends KitPanel {
+  protected renderContent() {
+    return html`<span id="value">content</span>`;
+  }
+
+  render() {
+    return html`<section id="layout">${this.renderContent()}</section>`;
+  }
+}
+customElements.define("kit-layout-panel", KitLayoutPanel);
+
 const panelInfo = { component_name: "custom", url_path: "kit", title: "Kit", icon: null, config: {} };
 
 afterEach(() => document.body.replaceChildren());
 
 describe("KitPanel", () => {
-  it("loads once when hass is first set, and renders the toolbar", async () => {
+  it("loads once when hass is first set, and renders the toolbar with no actions or tabs", async () => {
     const hass = fakeHass({ "kit_test/get": () => ({ value: 7 }) });
     const el = await mount<KitTestPanel>("kit-test-panel", { hass, panel: panelInfo, narrow: true });
     await settle(el);
@@ -70,7 +100,14 @@ describe("KitPanel", () => {
     const root = el.shadowRoot!;
     expect(root.getElementById("value")!.textContent).toBe("7");
     expect(root.querySelector(".toolbar .title")!.textContent).toBe("Kit");
-    expect(root.querySelector("ha-menu-button")).not.toBeNull();
+    const menu = root.querySelector("ha-menu-button") as HTMLElement & {
+      hass?: unknown;
+      narrow?: boolean;
+    };
+    expect(menu.hass).toBe(el.hass);
+    expect(menu.narrow).toBe(true);
+    expect(root.querySelector(".toolbar .actions")).toBeNull();
+    expect(root.querySelector(".tabs")).toBeNull();
   });
 
   it("starts when hass is set before the element is attached", async () => {
@@ -106,6 +143,41 @@ describe("KitPanel", () => {
     expect(el.shadowRoot!.getElementById("value")!.textContent).toBe("2");
   });
 
+  it("keeps one live subscription while it is on the page", async () => {
+    const hass = fakeHass({ "kit_test/get": () => ({ value: 1 }) });
+    const el = await mount<KitLivePanel>("kit-live-panel", { hass });
+    await settle(el);
+    expect(hass.subscribed).toEqual([{ type: "kit_test/subscribe" }]);
+    hass.push("kit_test/subscribe", { value: 7 });
+    expect(el.value).toBe(7);
+
+    hass.emit("ready"); // reconnected() runs firstHass() again: still one subscription
+    await settle(el);
+    expect(hass.subscribed).toEqual([{ type: "kit_test/subscribe" }]);
+
+    el.remove(); // off the page: stopped
+    await settle(el);
+    expect(hass.subscribed).toEqual([]);
+    document.body.append(el); // and back: running again
+    await settle(el);
+    expect(hass.subscribed).toEqual([{ type: "kit_test/subscribe" }]);
+    hass.push("kit_test/subscribe", { value: 8 });
+    expect(el.value).toBe(8);
+  });
+
+  it("shows a refused subscription as an error", async () => {
+    const hass = fakeHass({
+      "kit_test/get": () => ({ value: 1 }),
+      "kit_test/subscribe": () => {
+        throw { code: "home_assistant_error", message: "You are not allowed to do this" };
+      },
+    });
+    const el = await mount<KitLivePanel>("kit-live-panel", { hass });
+    await settle(el);
+    expect(hass.subscribed).toEqual([]);
+    expect(el.shadowRoot!.querySelector(".error")!.textContent).toContain("not allowed");
+  });
+
   it("knows the user's language and time zone", async () => {
     const hass = fakeHass({ "kit_test/get": () => ({ value: 1 }) }, {
       config: { time_zone: "Europe/Ljubljana" },
@@ -113,19 +185,6 @@ describe("KitPanel", () => {
     });
     const el = await mount<KitTestPanel>("kit-test-panel", { hass });
     expect([el.lang_, el.tz_]).toEqual(["sl", "Europe/Ljubljana"]);
-  });
-
-  it("hands the menu button hass and narrow; no actions or tabs by default", async () => {
-    const hass = fakeHass({ "kit_test/get": () => ({ value: 1 }) });
-    const el = await mount<KitTestPanel>("kit-test-panel", { hass, panel: panelInfo, narrow: true });
-    const menu = el.shadowRoot!.querySelector("ha-menu-button") as HTMLElement & {
-      hass?: unknown;
-      narrow?: boolean;
-    };
-    expect(menu.hass).toBe(hass);
-    expect(menu.narrow).toBe(true);
-    expect(el.shadowRoot!.querySelector(".toolbar .actions")).toBeNull();
-    expect(el.shadowRoot!.querySelector(".tabs")).toBeNull();
   });
 
   it("draws the toolbar from its hooks: start, a heading template, actions and tabs", async () => {
@@ -139,6 +198,26 @@ describe("KitPanel", () => {
     expect(toolbar.querySelector(".actions #refresh")).not.toBeNull();
     expect(root.querySelector(".toolbar + .tabs #tabs")).not.toBeNull();
     expect(root.querySelector("main #value")!.textContent).toBe("content");
+  });
+
+  it("calls an overridden reconnected() on reconnect instead of firstHass() again", async () => {
+    const hass = fakeHass({ "kit_test/get": () => ({ value: 1 }) });
+    const el = await mount<KitReconnectPanel>("kit-reconnect-panel", { hass });
+    await settle(el);
+    expect([el.loads, el.reconnects]).toEqual([1, 0]);
+
+    hass.emit("ready");
+    await settle(el);
+    expect([el.loads, el.reconnects]).toEqual([1, 1]);
+    expect(hass.calls).toEqual([{ type: "kit_test/get" }]);
+  });
+
+  it("draws a render() of its own instead of the toolbar and main", async () => {
+    const el = await mount<KitLayoutPanel>("kit-layout-panel", { hass: fakeHass(), panel: panelInfo });
+    const root = el.shadowRoot!;
+    expect(root.querySelector("#layout > #value")!.textContent).toBe("content");
+    expect(root.querySelector(".toolbar")).toBeNull();
+    expect(root.querySelector("main")).toBeNull();
   });
 
   it("fills the theme variables the page lacks", async () => {

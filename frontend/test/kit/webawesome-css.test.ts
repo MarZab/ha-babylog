@@ -24,7 +24,7 @@ describe("element names in plain CSS strings", () => {
     ]);
   });
 
-  it("leaves what the build renames, and what is no selector", () => {
+  it("leaves what the build renames, and what is no selector, such as prose", () => {
     const code = [
       "const s = css`wa-input { color: red }`;",
       "const t = html`<wa-button class=\"x\"></wa-button>`;",
@@ -38,6 +38,8 @@ describe("element names in plain CSS strings", () => {
       "const C = `/* the fields (wa-input, wa-select): by class */ .x {}`;",
       'const other = "ha-card { }"; // not one of the kit\'s',
       "const word = \"the wa-button\";",
+      'const t = "Click the wa-button to save.";',
+      'const u = "wa-select is a field: pick one";',
       'import "../kit/wa-input.js";',
       'const url = "/local/wa-select.png";',
     ].join("\n");
@@ -61,11 +63,6 @@ describe("element names in plain CSS strings", () => {
       { name: "wa-input", line: 3 },
       { name: "wa-input", line: 5 },
     ]);
-  });
-
-  it("leaves prose", () => {
-    expect(find('const t = "Click the wa-button to save.";')).toEqual([]);
-    expect(find('const t = "wa-select is a field: pick one";')).toEqual([]);
   });
 
   it("reads past regular expressions", () => {
