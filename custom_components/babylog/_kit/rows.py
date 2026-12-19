@@ -105,8 +105,9 @@ def day(name: str, sql: str = "TEXT") -> Column:
     return Column(name, sql, date.fromisoformat)
 
 
-def flag(name: str, sql: str = "INTEGER NOT NULL") -> Column:
-    """A bool, stored as 0/1 (None as 0)."""
+def flag(name: str, sql: str = "INTEGER NOT NULL DEFAULT 0") -> Column:
+    """A bool, stored as 0/1 (None as 0). The DEFAULT is for a flag added later (`.added(n)`):
+    SQLite adds no NOT NULL column without one."""
     return Column(name, sql, bool, lambda value: int(bool(value)))
 
 

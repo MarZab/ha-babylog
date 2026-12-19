@@ -42,9 +42,11 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+import errno
 import math
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
@@ -642,6 +644,22 @@ def _cover(width: int, height: int) -> str:
     return f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
 
 
+def _source(source: Path) -> Path:
+    """The source, when it is a file that can be read: the cache would answer a missing one
+    with imaging's ``picture_unreadable``, and every error of this module is a VideoError."""
+    source = Path(source)
+    try:
+        if not source.is_file():
+            raise FileNotFoundError(errno.ENOENT, "no such file")
+        source.stat()
+    except OSError as err:
+        raise VideoError("video_unreadable", name=source.name, error=err.strerror or "") from err
+    return source
+
+
+_MAXRATE: Final = re.compile(r"[1-9]\d*k")
+
+
 def _poster_time(source: Path, at: float | None) -> float:
     """When to grab the still: ``at`` if given, else the Live Photo hero-frame time, else the clip
     midpoint, else the start. Never past a readable duration."""
@@ -709,9 +727,9 @@ def poster(
     one key runs ffmpeg once (the cache's single-flight). ``store=False`` makes a one-off without
     caching it. ``ignore_editlist`` grabs on the media timeline (a trimmed clip's full range), kept
     distinct in the key. The time and size are in the key, so different stills never collide."""
-    source = Path(source)
     if width <= 0 or height <= 0:
         raise VideoError("video_invalid_size", width=width, height=height)
+    source = _source(source)
     when = _poster_time(source, at)
     return cache.get(
         source,
@@ -778,7 +796,14 @@ def transcode(
     different settings never collide. A concurrent burst for one key runs ffmpeg once. The cache
     stores the MP4 bytes; the caller sets the ``video/mp4`` content type from the returned
     ``Variant``. Pass a shared preset with ``transcode_tier``."""
-    source = Path(source)
+    if maxrate is not None and not _MAXRATE.fullmatch(maxrate):
+        # kilobits only ("700k"): the buffer size is computed from it
+        raise VideoError(
+            "video_transcode_failed",
+            name=Path(source).name,
+            error=f"maxrate {maxrate!r} is not kilobits, such as '700k'",
+        )
+    source = _source(source)
     long_edge = _clamp_int(int(long_edge), _MIN_EDGE, _MAX_EDGE)
     crf = _clamp_int(int(crf), _MIN_CRF, _MAX_CRF)
     return cache.get(
@@ -898,7 +923,7 @@ def motion(
     ``[start, start+duration]`` — a real-time loop) or ``count`` (that many frames evenly spaced
     across the window — a filmstrip); giving both or neither is ``video_invalid_motion``. With
     ``duration`` None the window runs to the end of the clip. Every argument is clamped to generic
-    cost guards (width/height ~16..640, fps (0, 30], count 1..240, duration (0, 30]s, and an overall
+    cost guards (width/height 16..1280, fps (0, 30], count 1..240, duration (0, 30]s, and an overall
     cap of ``_MOTION_MAX_FRAMES`` frames) so an edge caller cannot blow up the cache or a transcode.
 
     The whole sequence is one cache variant (keyed on the size, rate, window and ``VIDEO_VERSION``),
@@ -939,6 +964,7 @@ def motion(
         max_frames = min(_MOTION_MAX_FRAMES, count)
         mode = f"count{count}"
 
+    source = _source(source)
     nedit = "|nedit" if ignore_editlist else ""
     extra = (
         f"motion|{width}x{height}|{mode}|start{start:.3f}|"

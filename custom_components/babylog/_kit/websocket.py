@@ -1,8 +1,8 @@
 """Websocket commands for a panel, typed for mypy --strict.
 
-    @command({probatio.Required("type"): f"{DOMAIN}/get", probatio.Optional("id"): str})
+    @command({probatio.Required("type"): f"{DOMAIN}/get", probatio.Optional("item"): str})
     async def ws_get(hass, connection, msg):
-        connection.send_result(msg["id"], {...})
+        connection.send_result(msg["id"], {...})   # msg["id"] is the message's: name no field id
 
     async_register(hass, ws_get, ...)        # in async_setup
 
@@ -34,8 +34,10 @@ from . import Need  # access= (the grants feature)
 
 
 def _grants() -> Any:
-    """access.py, there with the grants feature (an access= without it fails here)."""
-    return importlib.import_module(".access", __package__)
+    """access.py, there with the grants feature (an access= without it fails here). By its full
+    name: Home Assistant reports an import in the event loop as blocking unless that name is
+    already in sys.modules, and a relative name never is."""
+    return importlib.import_module(f"{__package__}.access")
 
 
 type Handler = Callable[
@@ -70,8 +72,12 @@ def _checked(func: Handler, need: Need) -> Handler:
     async def checked(
         hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
     ) -> None:
-        await access.async_require(hass, need, access.who_of_connection(connection), msg)
-        await func(hass, connection, msg)
+        try:
+            await access.async_require(hass, need, access.who_of_connection(connection), msg)
+            # the handler's own checks of other resources (access.require) refuse the same way
+            await func(hass, connection, msg)
+        except access.NotAllowed as err:
+            access.send_refusal(connection, msg, err)
 
     return checked
 
@@ -94,8 +100,15 @@ def subscription(
                 """Taken away (and called) by Home Assistant when the connection closes or the
                 panel unsubscribes before the handler is done."""
 
+            # What the handler sends while it sets up (the first snapshot) waits for the result:
+            # the frontend's subscribeMessage takes events only after it.
+            early: list[Any] | None = []
+
             @callback
             def send(data: Any) -> None:
+                if early is not None:
+                    early.append(data)
+                    return
                 connection.send_message(websocket_api.event_message(msg_id, data))
 
             connection.subscriptions[msg_id] = setting_up
@@ -112,6 +125,10 @@ def subscription(
                 stop = _rechecked(hass, connection, msg, access, stop)
             connection.subscriptions[msg_id] = stop
             connection.send_result(msg_id)
+            first = early or []
+            early = None
+            for data in first:
+                send(data)
 
         return command(schema, admin=admin, access=access)(subscribe)
 
@@ -136,7 +153,7 @@ def _rechecked(
             access.require(grants.who_of_connection(connection), need.level, need.resource(msg))
         except grants.NotAllowed as err:
             if (unsubscribe := connection.subscriptions.pop(msg["id"], None)) is not None:
-                connection.async_handle_exception(msg, err)
+                grants.send_refusal(connection, msg, err)
                 unsubscribe()
 
     unlisten = access.async_listen(changed)

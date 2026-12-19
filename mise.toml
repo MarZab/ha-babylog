@@ -33,6 +33,6 @@ PANEL_PATH = "junior"
 PANEL_ELEMENT = "junior-panel"
 
 [task_config]
-# Folders of file tasks: each executable file is a task, its folder the prefix (tools/kit/dev/up
-# is dev:up). tools/kit/ is the kit's; tools/tasks/ this component's own (see tools/README.md).
+# Folders of file tasks: each executable file is a task, its folder the prefix (tools/kit/kit/update
+# is kit:update). tools/kit/ is the kit's; tools/tasks/ this component's own (see tools/README.md).
 includes = ["tools/kit", "tools/tasks"]

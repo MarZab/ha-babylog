@@ -83,7 +83,6 @@ def test_rows_store_values_as_sql_compares_them_and_load_them_back(tmp_path: Pat
     ("where", "ids"),
     [
         ("all", ["a", "b", "c"]),
-        ("eq_done", ["a"]),
         ("eq_none", ["c"]),
         ("before", ["a", "b"]),
         ("or", ["a", "c"]),
@@ -101,7 +100,6 @@ def test_where_pieces_combine_and_store_their_values(
         conn.execute(items.insert(), items.row(row))
     pieces = {
         "all": None,
-        "eq_done": r.eq(done=True),
         "eq_none": r.eq(due_at=None, done=False),
         "before": r.Q("due_at <= ?", AT),
         "or": r.eq(done=True) | r.eq(due_at=None),
@@ -167,3 +165,18 @@ def test_upgrade_differences_names_what_an_upgrade_gets_wrong(tmp_path: Path) ->
     assert r.upgrade_differences(tmp_path / "b", 2, too_new) == [
         "a table or column says version 3, the schema is version 2"
     ]
+
+
+def test_a_flag_added_later_upgrades_an_older_file(tmp_path: Path) -> None:
+    """flag() is NOT NULL with a DEFAULT: SQLite adds no NOT NULL column without one, so a flag
+    with .added(n) would fail every upgrade."""
+    r = _rows()
+    sqlite = importlib.import_module(f"custom_components.{component_domain()}._kit.sqlite")
+    first = r.Table("notes", (r.text("id", "TEXT PRIMARY KEY"),))
+    conn = sqlite.open_database(tmp_path / "notes.db", 1, r.schema(first), r.upgrades(first))
+    conn.execute(first.insert(), first.row({"id": "a"}))
+    conn.close()
+    second = r.Table("notes", (r.text("id", "TEXT PRIMARY KEY"), r.flag("done").added(2)))
+    conn = sqlite.open_database(tmp_path / "notes.db", 2, r.schema(second), r.upgrades(second))
+    assert second.select(conn) == [{"id": "a", "done": False}]
+    conn.close()

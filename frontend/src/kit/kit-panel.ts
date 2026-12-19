@@ -11,8 +11,8 @@
 // Home Assistant sets hass, narrow, panel and route before the element is attached, and hass
 // again on every state change. KitPanel draws the toolbar (with the menu button that opens the
 // sidebar on narrow screens), calls firstHass() once when hass is first set, reloads (reconnected())
-// when the connection comes back after a drop, shows errors, and sets the theme variables the page
-// lacks (ThemeController).
+// when the connection comes back after a drop, shows errors, keeps subscribe()'s live updates
+// while it is on the page, and sets the theme variables the page lacks (ThemeController).
 //
 // The toolbar, left to right: renderToolbarStart() (the menu button; override it for a back
 // button, or add after super.renderToolbarStart()), heading() (text or a template), then
@@ -31,6 +31,7 @@ import {
 
 import { language, type Loc, loc, timeZone } from "./dates.js";
 import { errorText } from "./errors.js";
+import { Subscriptions } from "./subscriptions.js";
 import { ThemeController } from "./theme-controller.js";
 import type { HomeAssistant, PanelInfo, WsMessage } from "./types.js";
 
@@ -166,8 +167,8 @@ export abstract class KitPanel extends LitElement {
 
   /** After the connection drops and comes back (not the first connect): reload what the panel
    * shows, so a transient failure while away does not leave a stale error or empty screen. Defaults
-   * to firstHass(); override when the first load does one-time setup that must not run again (a
-   * subscription Home Assistant itself resubscribes on reconnect). */
+   * to firstHass(); override when the first load does one-time setup that must not run again.
+   * A subscribe() there is fine: asking again keeps the one subscription. */
   protected reconnected(): void | Promise<void> {
     return this.firstHass();
   }
@@ -190,15 +191,31 @@ export abstract class KitPanel extends LitElement {
     this._offReady = () => connection.removeEventListener("ready", this._onReady);
   }
 
+  private readonly _subscriptions = new Subscriptions(this);
+
+  /** Live updates: subscribe to `msg` (a @subscription command); `onData` gets each event's
+   * data. It stops when the panel leaves the page and starts again when it is back; an error
+   * (a refusal) is shown. Asking again for the same message keeps the one subscription. */
+  protected subscribe<T>(msg: WsMessage, onData: (data: T) => void): void {
+    this._subscriptions.add(msg, onData);
+  }
+
+  /** Stop a subscribe() before the panel leaves the page. */
+  protected unsubscribe(msg: WsMessage): void {
+    this._subscriptions.remove(msg);
+  }
+
   connectedCallback(): void {
     super.connectedCallback();
     if (this._started) this._watchConnection(); // re-attached after a disconnect
+    this._subscriptions.connected();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this._offReady?.();
     this._offReady = undefined;
+    this._subscriptions.disconnected();
   }
 
   protected willUpdate(changed: PropertyValues<this>): void {

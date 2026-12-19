@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+import glob
 import logging
 from pathlib import Path
 import sqlite3
@@ -66,7 +67,7 @@ def open_database(
         upgrade = ""
         if 0 < old < version:
             if copy_before_upgrade:
-                copy = copy_database(conn, path, f"schema{old}")
+                copy = _copy_once(conn, path, f"schema{old}")
                 _LOGGER.warning(
                     "Upgrading %s from schema %s to %s; the database as it was: %s",
                     path,
@@ -80,6 +81,32 @@ def open_database(
         conn.close()  # an open transaction rolls back
         raise
     return conn
+
+
+def _copy_once(conn: sqlite3.Connection, path: Path, label: str) -> Path:
+    """The copy before an upgrade: the one an earlier, failed try of this upgrade made, while
+    the database still holds the same (Home Assistant retries a failed setup again and again,
+    and each try would add one more copy of the whole database); else a new one."""
+    for earlier in path.parent.glob(f"{glob.escape(path.stem)}.{label}.*{path.suffix}"):
+        if _same_pages(earlier, path):
+            return earlier
+    return copy_database(conn, path, label)
+
+
+def _same_pages(one: Path, other: Path) -> bool:
+    """Whether two database files hold the same pages. The first 100 bytes, SQLite's header,
+    are left out: its change counter differs in a copy."""
+    if one.stat().st_size != other.stat().st_size:
+        return False
+    with one.open("rb") as a, other.open("rb") as b:
+        a.seek(100)
+        b.seek(100)
+        while True:
+            left, right = a.read(1 << 20), b.read(1 << 20)
+            if left != right:
+                return False
+            if not left:
+                return True
 
 
 def copy_database(conn: sqlite3.Connection, path: Path, label: str) -> Path:

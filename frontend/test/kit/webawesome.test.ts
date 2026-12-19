@@ -1,11 +1,9 @@
 // Tests of Web Awesome in panels (from ha-integration-kit; do not edit, `mise run kit:update`
-// replaces frontend/test/kit/): the build's renames, the kit's icon element in Web Awesome, and
-// the kit's Home Assistant elements next to Web Awesome's own.
+// replaces frontend/test/kit/): the build's renames and the kit's icon element in Web Awesome.
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { mdiBabyBottle } from "@mdi/js";
-import "@home-assistant/webawesome/dist/components/button/button.js";
 import "@home-assistant/webawesome/dist/components/checkbox/checkbox.js";
 import { describe, expect, it } from "vitest";
 
@@ -16,8 +14,6 @@ import {
   renamer,
   webAwesomeNames,
 } from "../../../tools/kit/scripts/webawesome.ts";
-import { HaButton } from "../../src/kit/ha/button.js";
-import "../../src/kit/ha/switch.js";
 import { KitWaIcon, loadSystemIcons, systemIcon } from "../../src/kit/wa-icon.js";
 
 const elements = [
@@ -179,9 +175,10 @@ describe("the build's idempotent registration", () => {
     new Function("globalThis", IDEMPOTENT_DEFINE)({ customElements: r });
   };
 
-  it("makes a second define of a renamed tag a no-op, the first definition winning", () => {
+  it("makes a second define of a renamed tag a no-op, installed once by any number of chunks", () => {
     const r = new FakeRegistry();
     install(r);
+    install(r); // a second chunk's intro: a no-op (the marker is already set)
     const First = class {};
     r.define("agenda-wa-spinner", First);
     expect(() => r.define("agenda-wa-spinner", class {})).not.toThrow();
@@ -198,16 +195,6 @@ describe("the build's idempotent registration", () => {
     r.define("my-plain-card", class {});
     expect(() => r.define("my-plain-card", class {})).toThrow();
   });
-
-  it("installs once however many chunks carry it", () => {
-    const r = new FakeRegistry();
-    install(r);
-    install(r); // a second chunk's intro: a no-op (the marker is already set)
-    const First = class {};
-    r.define("agenda-wa-spinner", First);
-    expect(() => r.define("agenda-wa-spinner", class {})).not.toThrow();
-    expect(r.get("agenda-wa-spinner")).toBe(First);
-  });
 });
 
 describe("the build's paths", () => {
@@ -220,11 +207,8 @@ describe("the build's paths", () => {
 });
 
 describe("the kit's icon in Web Awesome", () => {
-  it("is the icon element Web Awesome's elements use", () => {
+  it("is the icon element Web Awesome's elements use, and draws an @mdi/js path", async () => {
     expect(customElements.get("wa-icon")).toBe(KitWaIcon);
-  });
-
-  it("draws an @mdi/js path", async () => {
     const icon = document.createElement("wa-icon") as unknown as KitWaIcon;
     icon.path = mdiBabyBottle;
     icon.label = "Feeding";
@@ -253,21 +237,5 @@ describe("the kit's icon in Web Awesome", () => {
     expect(systemIcon(icons, "eye", "regular")).toBe(icons.regular.eye);
     expect(systemIcon(icons, "no-such-icon")).toBe(icons.regular["circle-question"]);
     box.remove();
-  });
-});
-
-describe("the kit's Home Assistant elements", () => {
-  it("are Web Awesome's, with Home Assistant's defaults and styles", async () => {
-    const plain = document.createElement("wa-button") as HTMLElement & { variant: string };
-    const ha = document.createElement("ha-button") as HaButton;
-    expect(ha).toBeInstanceOf(customElements.get("wa-button")!);
-    expect(plain.variant).toBe("neutral"); // Web Awesome's own stays as it is
-    expect(ha.variant).toBe("brand");
-    const css = [HaButton.styles].flat(3).map((s) => String((s as { cssText?: string }).cssText));
-    expect(css.join("")).toContain("--ha-button-border-radius");
-  });
-
-  it("are registered under Home Assistant's names", () => {
-    expect(customElements.get("ha-switch")).toBeDefined();
   });
 });

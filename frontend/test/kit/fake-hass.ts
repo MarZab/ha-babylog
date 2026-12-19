@@ -4,6 +4,9 @@
 //   const hass = fakeHass({ "my/get": () => ({ value: 1 }) });
 //   const panel = await mount<MyPanel>("my-panel", { hass });
 //   expect(hass.calls).toEqual([{ type: "my/get" }]);
+//
+// Live updates: a subscribe() is in hass.subscribed while it runs; hass.push("my/subscribe",
+// data) sends an event to it. A handler of that type may refuse it by throwing.
 
 import type { LitElement } from "lit";
 
@@ -16,6 +19,10 @@ export interface FakeHass extends HomeAssistant {
   calls: WsMessage[];
   /** Fire a connection event (e.g. "ready") to its listeners, for a reconnect test. */
   emit(event: string): void;
+  /** The messages of the subscriptions that run now, in order. */
+  subscribed: WsMessage[];
+  /** Send an event to the running subscriptions of this type. */
+  push(type: string, data: unknown): void;
 }
 
 /** A hass whose callWS answers from `handlers` by type; an unknown type rejects as HA does. */
@@ -25,6 +32,7 @@ export function fakeHass(
 ): FakeHass {
   const calls: WsMessage[] = [];
   const listeners: Record<string, Set<() => void>> = {};
+  const live: { msg: WsMessage; callback: (data: unknown) => void }[] = [];
   return {
     states: {},
     language: "en",
@@ -38,6 +46,21 @@ export function fakeHass(
       removeEventListener(event: string, listener: () => void): void {
         listeners[event]?.delete(listener);
       },
+      async subscribeMessage<T>(callback: (data: T) => void, msg: WsMessage) {
+        await handlers[msg.type]?.(msg); // a handler may refuse it by throwing
+        const entry = { msg, callback: callback as (data: unknown) => void };
+        live.push(entry);
+        return async () => {
+          const at = live.indexOf(entry);
+          if (at >= 0) live.splice(at, 1);
+        };
+      },
+    },
+    get subscribed(): WsMessage[] {
+      return live.map((entry) => entry.msg);
+    },
+    push(type: string, data: unknown): void {
+      for (const entry of [...live]) if (entry.msg.type === type) entry.callback(data);
     },
     emit(event: string): void {
       for (const listener of [...(listeners[event] ?? [])]) listener();

@@ -6,5 +6,6 @@ export * from "./fields.js";
 export * from "./i18n.js";
 export { errorText, KitPanel } from "./kit-panel.js";
 export { buttonStyles, cardStyles } from "./styles.js";
+export { Subscriptions } from "./subscriptions.js";
 export { forgetTheme, lackingTheme, ThemeController } from "./theme-controller.js";
 export type { HassEntity, HassEntityEntry, HassUser, HomeAssistant, PanelInfo, WsMessage } from "./types.js";

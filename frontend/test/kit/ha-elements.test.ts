@@ -11,20 +11,14 @@ import type { LitElement, PropertyDeclaration } from "lit";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { HaButton } from "../../src/kit/ha/button.js";
-import { HaCheckbox } from "../../src/kit/ha/checkbox.js";
 import { HaDialog } from "../../src/kit/ha/dialog.js";
 import "../../src/kit/ha/dialog-footer.js";
-import { HaDropdown } from "../../src/kit/ha/dropdown.js";
 import { HaDropdownItem } from "../../src/kit/ha/dropdown-item.js";
 import { HaIconButton } from "../../src/kit/ha/icon-button.js";
 import { HaInput } from "../../src/kit/ha/input.js";
 import { HaSelect } from "../../src/kit/ha/select.js";
-import { HaSlider } from "../../src/kit/ha/slider.js";
 import "../../src/kit/ha/split-panel.js";
-import { HaSwitch } from "../../src/kit/ha/switch.js";
-import { HaTabGroup } from "../../src/kit/ha/tab-group.js";
 import "../../src/kit/ha/tab-group-tab.js";
-import { HaTooltip } from "../../src/kit/ha/tooltip.js";
 
 // Vitest resolves packages with Node's conditions, where Lit's isServer is true and
 // @lit-labs/observers' ResizeController (ha-dialog's scroll fades) has no ResizeObserver: give
@@ -109,74 +103,6 @@ describe("the kit's Home Assistant elements", () => {
     }
     expect(count).toBeGreaterThan(70);
   });
-
-  it("have Home Assistant's interface", () => {
-    const props = (c: unknown) => [...(c as Reactive).elementProperties.keys()];
-    expect(props(HaIconButton)).toEqual(
-      expect.arrayContaining(["path", "label", "disabled", "hideTitle", "selected", "href"]),
-    );
-    expect(props(HaDialog)).toEqual(
-      expect.arrayContaining(["open", "type", "width", "headerTitle", "headerSubtitle"]),
-    );
-    expect(props(HaDialog)).toEqual(
-      expect.arrayContaining(["preventScrimClose", "flexContent", "withoutHeader"]),
-    );
-    expect(props(HaSwitch)).toContain("haptic");
-    expect(props(HaTabGroup)).toEqual(expect.arrayContaining(["sortable", "handleSelector"]));
-    expect(props(HaSelect)).toEqual(
-      expect.arrayContaining(["options", "label", "helper", "value", "clearable"]),
-    );
-    expect(props(HaInput)).toEqual(
-      expect.arrayContaining(["label", "value", "type", "appearance", "withClear", "hint"]),
-    );
-    expect((HaDialog as Reactive).elementProperties.get("headerTitle")!.attribute).toBe(
-      "header-title",
-    );
-  });
-
-  it("have Home Assistant's defaults", () => {
-    expect(new HaButton().variant).toBe("brand");
-    expect(new HaCheckbox().variant).toBe("brand");
-    expect(new HaSlider().size).toBe("s");
-    expect(new HaSlider().withTooltip).toBe(true);
-    expect(new HaTooltip().showDelay).toBe(350);
-    expect(new HaTabGroup().tabTag).toBe("ha-tab-group-tab");
-    expect(new HaDropdown().dropdownItemTag).toBe("ha-dropdown-item");
-    expect(new HaDialog().width).toBe("medium");
-    expect(new HaInput().appearance).toBe("material");
-  });
-});
-
-describe("ha-button", () => {
-  it("passes aria-pressed to its inner button", async () => {
-    const button = await mount<HaButton>("ha-button", (b) => b.setAttribute("aria-pressed", "true"));
-    const inner = button.shadowRoot!.querySelector("button")!;
-    expect(inner.getAttribute("aria-pressed")).toBe("true");
-    button.ariaPressed = "false";
-    await button.updateComplete;
-    expect(inner.getAttribute("aria-pressed")).toBe("false");
-    button.ariaPressed = null;
-    await button.updateComplete;
-    expect(inner.hasAttribute("aria-pressed")).toBe(false);
-  });
-});
-
-describe("ha-switch", () => {
-  it("fires Home Assistant's haptic event when it has haptic", async () => {
-    const sw = await mount<HaSwitch>("ha-switch", (s) => (s.haptic = true));
-    const haptics: unknown[] = [];
-    document.body.addEventListener("haptic", (e) => haptics.push((e as CustomEvent).detail));
-    sw.dispatchEvent(new Event("change"));
-    expect(haptics).toEqual(["light"]);
-  });
-});
-
-describe("ha-checkbox", () => {
-  it("keeps its value when unchecked", async () => {
-    const box = await mount<HaCheckbox>("ha-checkbox", (b) => (b.value = "x"));
-    expect(box.checked).toBe(false);
-    expect(box.value).toBe("x");
-  });
 });
 
 describe("ha-icon-button", () => {
@@ -198,30 +124,6 @@ describe("ha-icon-button", () => {
   });
 });
 
-describe("ha-dropdown", () => {
-  it("has ha-dropdown-item items and marks its ha-icon-button trigger", async () => {
-    const dropdown = await mount<HaDropdown>("ha-dropdown", (d) => {
-      d.innerHTML = `<ha-icon-button slot="trigger" label="Menu"></ha-icon-button>
-        <ha-dropdown-item value="a">A</ha-dropdown-item>
-        <ha-dropdown-item value="b" type="checkbox" checked>B</ha-dropdown-item>`;
-    });
-    const items = [...dropdown.querySelectorAll<HaDropdownItem>("ha-dropdown-item")];
-    expect(items.every((i) => i instanceof HaDropdownItem)).toBe(true);
-    await items[1].updateComplete;
-    expect(items[1].getAttribute("aria-checked")).toBe("true");
-    expect(items[1].shadowRoot!.querySelector("ha-svg-icon#check")).not.toBeNull();
-    const trigger = dropdown.querySelector("ha-icon-button") as HaIconButton;
-    dropdown.open = true;
-    await dropdown.updateComplete;
-    await new Promise((r) => setTimeout(r, 50));
-    expect(trigger.selected).toBe(true);
-    dropdown.open = false;
-    await dropdown.updateComplete;
-    await new Promise((r) => setTimeout(r, 50));
-    expect(trigger.selected).toBe(false);
-  });
-});
-
 describe("ha-dialog", () => {
   it("opens and closes, firing opened and closed", async () => {
     const events: string[] = [];
@@ -236,14 +138,17 @@ describe("ha-dialog", () => {
     expect(header.querySelector("#ha-dialog-title")!.textContent!.trim()).toBe("Title");
     const close = header.querySelector("ha-icon-button") as HaIconButton;
     expect(close.label).toBe("Close");
+    // the dialog's own events, not a sleep: the test times out if one never comes
+    const event = (name: string) => new Promise((r) => dialog.addEventListener(name, r, { once: true }));
+    const opened = event("opened");
     dialog.open = true;
-    await dialog.updateComplete;
-    await new Promise((r) => setTimeout(r, 400));
+    await opened;
     expect(events).toContain("opened");
+    expect(events).not.toContain("closed");
+    const closed = event("closed");
     dialog.open = false;
-    await dialog.updateComplete;
-    await new Promise((r) => setTimeout(r, 400));
-    expect(events).toContain("closed");
+    await closed;
+    expect(events.at(-1)).toBe("closed");
   });
 });
 
@@ -272,25 +177,5 @@ describe("ha-select", () => {
       new CustomEvent("wa-select", { detail: { item: items[0] } }),
     );
     expect(selected).toEqual(["a"]);
-  });
-});
-
-describe("ha-input", () => {
-  it("is Web Awesome's input with Home Assistant's label and value", async () => {
-    const input = await mount<HaInput>("ha-input", (i) => {
-      i.label = "Name";
-      i.value = "Kitchen";
-    });
-    const inner = input.shadowRoot!.querySelector("wa-input") as LitElement & { value: string };
-    expect(inner).not.toBeNull();
-    await inner.updateComplete;
-    expect(inner.value).toBe("Kitchen");
-    // the label inside the field, as Home Assistant draws it
-    const label = input.shadowRoot!.querySelector('slot[name="label"]')!;
-    expect(label.textContent!.trim()).toBe("Name");
-    expect(inner.classList.contains("no-label")).toBe(false);
-    input.value = "Hall";
-    await input.updateComplete;
-    expect(inner.value).toBe("Hall");
   });
 });

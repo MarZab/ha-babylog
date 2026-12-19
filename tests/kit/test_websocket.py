@@ -81,6 +81,8 @@ async def test_a_subscription_sends_events_until_unsubscribed(
         send: Any,
     ) -> Any:
         listeners.append(send)
+        send({"n": 1})  # the first snapshot
+        send({"n": 2})
         return lambda: listeners.remove(send)
 
     kit.async_register(hass, subscribe)
@@ -88,6 +90,11 @@ async def test_a_subscription_sends_events_until_unsubscribed(
     await client.send_json_auto_id({"type": "kit_test/subscribe"})
     subscribed = await client.receive_json()
     assert subscribed["success"]
+    # what the handler sent while setting up comes after the result, in order: the frontend's
+    # subscribeMessage takes events only once it has the result
+    first = await client.receive_json()
+    assert (first["id"], first["type"], first["event"]) == (subscribed["id"], "event", {"n": 1})
+    assert (await client.receive_json())["event"] == {"n": 2}
     listeners[0]({"changed": True})
     event = await client.receive_json()
     assert (event["id"], event["type"], event["event"]) == (

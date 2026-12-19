@@ -73,7 +73,7 @@ def main(
         urlopen(f"{base}/{path}")
     except HTTPError as err:
         if err.code == 404:  # Home Assistant serves only registered panel paths
-            print(f"no panel at /{path}: is the integration set up? (mise run install)")
+            print(f"no panel at /{path}: is the integration set up? (mise run dev:install)")
             return 1
     failed = False
     with sync_playwright() as pw:
@@ -95,6 +95,10 @@ def main(
                 page.locator(element).wait_for(timeout=20000)
             except Exception:  # reported like any other failure
                 errors.append(f"<{element}> did not appear at /{path}")
+            try:  # Home Assistant's "Loading..." screen covers the page until it is ready
+                page.locator("#ha-launch-screen").wait_for(state="detached", timeout=20000)
+            except Exception:  # still there: the screenshot shows it
+                errors.append("Home Assistant's launch screen did not go away")
             page.wait_for_timeout(1500)  # the panel's first data
             missing = page.evaluate("n => n.filter(e => !customElements.get(e))", wanted)
             if missing:
