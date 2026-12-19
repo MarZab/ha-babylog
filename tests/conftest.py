@@ -20,12 +20,6 @@ BABY = "0A0A0A0A-0000-4000-8000-00000000000A"
 pytest_plugins = ["tests.kit.plugin"]
 
 
-@pytest.fixture
-def hass_config_dir(hass_tmp_config_dir: str) -> str:
-    """Every test gets its own /config, so its babylog.db starts empty."""
-    return hass_tmp_config_dir
-
-
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
     """Allow Home Assistant to load custom_components/babylog."""

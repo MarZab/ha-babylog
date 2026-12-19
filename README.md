@@ -315,12 +315,13 @@ Vitest in `frontend/test/` (`mise run frontend:test`); `mise run frontend:build`
 folder is mounted read-only; `mise run dev:install` (or `dev:restart`) picks up changes. A backup
 restore can't run on those mounts, so `mise run e2e -- --backup` runs Home Assistant with
 `/config` as a plain volume (`tools/compose.restore.yaml`); a later `dev:up` goes back. CI runs
-the check, hassfest, the HACS validation (`ci.yaml`) and both end-to-end runs (`e2e.yml`).
+every `ci:*` task as a job of its own: the kit's check, oldest Home Assistant and hassfest, and
+both end-to-end runs (`tools/tasks/ci/`); `mise run --jobs 1 "ci:*"` runs them here.
 
 Releases: add a `## X.Y.Z` section to `CHANGELOG.md`, then `mise run release -- X.Y.Z` (or
-`patch`, `minor`, `beta`...): it sets the version in `manifest.json`, tags and pushes; the
-release workflow attaches `babylog.zip` (the integration with its built panel), which HACS
-installs.
+`patch`, `minor`, `beta`...): it sets the version in `manifest.json` on a branch `release-X.Y.Z`
+and pushes it for a pull request. Merging the pull request tags `vX.Y.Z` and publishes the GitHub
+release with `babylog.zip` (the integration with its built panel), which HACS installs.
 
 ## License
 
