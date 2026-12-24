@@ -12,7 +12,7 @@ const FEED = ["bottle", "feeding"];
 import type { EntryRequest } from "../../src/babylog/entry-open.js";
 import type { DayData, Entry } from "../../src/babylog/types.js";
 import { mount, settle } from "../kit/fake-hass.js";
-import { $, $$, callsOf, fakeCtx, text, type TestCtx } from "./ctx.js";
+import { $, $$, callsOf, fakeCtx, text, toast, type TestCtx } from "./ctx.js";
 
 const NOW = new Date("2026-12-02T15:00:00Z");
 
@@ -187,7 +187,7 @@ describe("junior-quicklog buttons", () => {
   });
 
   it("clears / adds to a recent diaper, with a toast to undo a clear", async () => {
-    const el = await ql([entry({ id: "D", kind: "diaper", wet: true, pooped: false, at: "2026-12-02T14:56:00+00:00" })]);
+    const el = await ql([entry({ id: "D", kind: "diaper", wet: true, pooped: false, text: "rash", at: "2026-12-02T14:56:00+00:00" })]);
     expect(labels(el).slice(2)).toEqual(["Clear wet", "Add poopy"]);
 
     // Add poopy to the same diaper.
@@ -199,11 +199,37 @@ describe("junior-quicklog buttons", () => {
     $<HTMLButtonElement>(el, ".ql.wet")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/delete").at(-1)).toEqual({ baby_id: "b1", entry_id: "D" });
-    expect(text($(el, ".toast"))).toContain("Cleared wet diaper");
+    const shown = await toast();
+    expect(shown?.text).toBe("Cleared wet diaper");
 
-    $<HTMLButtonElement>(el, ".toast button")!.click(); // Undo re-adds the diaper
+    shown!.button.click(); // Undo re-adds the diaper
     await settle(el);
-    expect(callsOf(ctx, "babylog/entry/add").at(-1)).toMatchObject({ kind: "diaper", wet: true, pooped: false });
+    expect(callsOf(ctx, "babylog/entry/add").at(-1)).toMatchObject({ kind: "diaper", wet: true, pooped: false, text: "rash" });
+  });
+
+  it("undoes clearing one side of a diaper, also while another button is writing", async () => {
+    const el = await ql([entry({ id: "D", kind: "diaper", wet: true, pooped: true, at: "2026-12-02T14:56:00+00:00" })]);
+    $<HTMLButtonElement>(el, ".ql.poopy")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "D", pooped: false });
+    const shown = await toast();
+    expect(shown?.text).toBe("Cleared poopy diaper");
+    el._busy = "feed";
+    shown!.button.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "D", pooped: true });
+  });
+
+  it("says once, in the toast, why an undo failed", async () => {
+    const el = await ql([entry({ id: "D", kind: "diaper", wet: true, pooped: false, at: "2026-12-02T14:56:00+00:00" })]);
+    $<HTMLButtonElement>(el, ".ql.wet")!.click();
+    await settle(el);
+    const shown = await toast();
+    ctx.ws = (() => Promise.reject({ code: "failed", message: "The database is closed" })) as TestCtx["ws"];
+    shown!.button.click();
+    await settle(el);
+    expect(await toast()).toMatchObject({ text: "The database is closed", error: true });
+    expect($(el, ".err")).toBeNull();
   });
 
   it("finds an overnight sleep (asleep, but not in today's entries) and stops it", async () => {

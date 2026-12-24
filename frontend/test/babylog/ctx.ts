@@ -53,3 +53,17 @@ export function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } 
   const promise = new Promise<T>((r) => (resolve = r));
   return { promise, resolve };
 }
+
+const toastEl = (): LitElement | undefined =>
+  [...document.querySelectorAll("*")].flatMap((e) => [e, ...(e.shadowRoot?.querySelectorAll("*") ?? [])])
+    .find((e) => e.localName.endsWith("kit-toast")) as LitElement | undefined;
+
+/** The kit's toast as shown now: its text, whether it is an error, and its button; or null. */
+export async function toast(): Promise<{ text: string; error: boolean; button: HTMLButtonElement } | null> {
+  await new Promise((r) => requestAnimationFrame(() => setTimeout(r))); // the kit waits a frame
+  const el = toastEl();
+  await el?.updateComplete;
+  const box = el && $(el, ".toast:not(.empty)");
+  if (!box) return null;
+  return { text: text(box.querySelector(".text")), error: box.classList.contains("error"), button: box.querySelector("button")! };
+}

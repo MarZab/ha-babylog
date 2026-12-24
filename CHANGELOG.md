@@ -4,6 +4,13 @@ All notable changes to Junior Baby Log are listed here. Versions follow [Semanti
 
 ## 0.7.3
 
+- **Undo says when it fails**: undoing a deleted entry failed without a word before. Undo also
+  restores the entry to its own baby when you have opened another one since, and works while another
+  quick log button is still saving.
+- Undo restores a deleted entry as it was: a running sleep or feed is running again, and a bottle
+  without an amount has none. Undoing a cleared diaper keeps its note.
+- Deleting a photo or video no longer offers an Undo: it never worked.
+- The Undo message is at the top on phones, where it covers neither Save nor the quick log.
 - Fixed: two reads of the database at the same time could get each other's rows, such as an empty
   list or a missing value.
 - Fixed: the pictures of videos with an odd size came out a pixel too small, and those of some

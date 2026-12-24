@@ -9,7 +9,7 @@ import { datePart, type JuniorEntrySheet, median, parseClock, roundStep, timePar
 import type { EntryRequest } from "../../src/babylog/entry-open.js";
 import type { Entry } from "../../src/babylog/types.js";
 import { mount, settle } from "../kit/fake-hass.js";
-import { $, $$, callsOf, fakeCtx, text, type TestCtx } from "./ctx.js";
+import { $, $$, callsOf, fakeCtx, text, toast, type TestCtx } from "./ctx.js";
 
 const NOW = new Date("2026-12-02T15:00:00Z");
 
@@ -268,6 +268,8 @@ describe("junior-entry-sheet", () => {
   it("deletes an entry after a confirm, with a toast to undo", async () => {
     const entry: Entry = { id: "d1", kind: "diaper", at: "2026-12-02T09:00:00+00:00", wet: true, pooped: false, date: "2026-12-02" };
     const el = await sheet({ kind: "diaper", mode: "edit", entry });
+    const other = fakeCtx({ "babylog/entry/add": () => ({}) }, { babyId: "b2" });
+    el.ctx = other; // another baby is shown by now, the sheet still open
 
     $<HTMLButtonElement>(el, ".trash")!.click(); // ask first
     await el.updateComplete;
@@ -276,11 +278,66 @@ describe("junior-entry-sheet", () => {
     $<HTMLButtonElement>(el, ".confirm .danger")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/delete")).toEqual([{ baby_id: "b1", entry_id: "d1" }]);
-    expect(text($(el, ".toast"))).toContain("deleted");
+    const shown = await toast();
+    expect(shown?.text).toBe("Entry deleted");
 
-    $<HTMLButtonElement>(el, ".toast button")!.click(); // Undo re-adds it
+    const changed = vi.fn();
+    el.addEventListener("journal-changed", changed);
+    shown!.button.click(); // Undo re-adds it, to its own baby
     await settle(el);
-    expect(callsOf(ctx, "babylog/entry/add").at(-1)).toMatchObject({ kind: "diaper", wet: true, pooped: false });
+    expect(callsOf(ctx, "babylog/entry/add")).toMatchObject([{ baby_id: "b1", kind: "diaper", wet: true, pooped: false }]);
+    expect(other.calls).toEqual([]);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(await toast()).toBeNull();
+  });
+
+  it("undo restores the entry as it was, not the sheet's form", async () => {
+    const sleep: Entry = { id: "S", kind: "sleep", at: "2026-12-02T14:59:30+00:00", end: null, text: "in the pram", date: "2026-12-02" };
+    const bottle: Entry = { id: "B", kind: "bottle", at: "2026-12-02T13:00:00+00:00", end: "2026-12-02T13:10:00+00:00", amount_ml: null, date: "2026-12-02" };
+    for (const [req, want] of [
+      [{ kind: "sleep", mode: "edit", entry: sleep, quick: true, endNow: true }, { kind: "sleep", at: "2026-12-02T14:59", end: null, text: "in the pram" }],
+      [{ kind: "bottle", mode: "edit", entry: bottle }, { kind: "bottle", at: "2026-12-02T13:00", end: "2026-12-02T13:10", amount_ml: null }],
+    ] as [EntryRequest, Record<string, unknown>][]) {
+      const el = await sheet(req);
+      $<HTMLButtonElement>(el, ".trash")!.click();
+      await el.updateComplete;
+      $<HTMLButtonElement>(el, ".confirm .danger")!.click();
+      await settle(el);
+      (await toast())!.button.click();
+      await settle(el);
+      expect(callsOf(ctx, "babylog/entry/add")).toMatchObject([want]);
+      el.remove();
+    }
+  });
+
+  it("offers no undo for a photo, which can't be added again", async () => {
+    const photo: Entry = { id: "P", kind: "photo", at: "2026-12-02T09:00:00+00:00", date: "2026-12-02", photo: { width: 4, height: 3 } };
+    const el = await sheet({ kind: "photo", mode: "edit", entry: photo });
+    $<HTMLButtonElement>(el, ".trash")!.click();
+    await el.updateComplete;
+    expect(text($(el, ".ctext"))).toBe("Delete this entry?");
+    $<HTMLButtonElement>(el, ".confirm .danger")!.click();
+    await settle(el);
+    const shown = await toast();
+    expect(shown?.text).toBe("Entry deleted");
+    expect(shown?.button.classList.contains("close")).toBe(true);
+  });
+
+  it("says why an undo of a deleted entry failed", async () => {
+    const entry: Entry = { id: "d1", kind: "diaper", at: "2026-12-02T09:00:00+00:00", wet: true, pooped: false, date: "2026-12-02" };
+    const el = await sheet({ kind: "diaper", mode: "edit", entry }, {
+      "babylog/entry/add": () => Promise.reject({ code: "failed", message: "The database is closed" }),
+    });
+    $<HTMLButtonElement>(el, ".trash")!.click();
+    await el.updateComplete;
+    $<HTMLButtonElement>(el, ".confirm .danger")!.click();
+    await settle(el);
+    const changed = vi.fn();
+    el.addEventListener("journal-changed", changed);
+    (await toast())!.button.click();
+    await settle(el);
+    expect(await toast()).toMatchObject({ text: "The database is closed", error: true });
+    expect(changed).not.toHaveBeenCalled();
   });
 
   it("closing the scrim writes nothing", async () => {

@@ -21,6 +21,7 @@ import { mdiBabyBottleOutline, mdiEmoticonPoopOutline, mdiTrashCanOutline, mdiWa
 import { css, html, LitElement, nothing, type PropertyValues, type SVGTemplateResult, svg, type TemplateResult } from "lit";
 
 import "../kit/ha/button.js";
+import { showToast } from "../kit/toast.js";
 import { local } from "./journal.js";
 import { openEntry } from "./entry-open.js";
 import { baseStyles, errMsg, HA, hm, pad } from "./common.js";
@@ -29,7 +30,6 @@ import type { Ctx, DayData, Entry } from "./types.js";
 const SESSION_WINDOW_MS = 2 * 60 * 1000; // "just started": the quick stop sheet lets you adjust the start
 const CONTINUE_WINDOW_MS = 60 * 1000; // start within this of stopping a feed/sleep continues it
 const DIAPER_WINDOW_MS = 10 * 60 * 1000; // a diaper this recent is the one Clear/Add act on
-const TOAST_MS = 6000;
 
 const FEED_KINDS = ["bottle", "feeding"];
 
@@ -119,7 +119,6 @@ export class JuniorQuicklog extends LitElement {
   declare ctx?: Ctx;
   declare day?: DayData;
 
-  _toast: { text: string; undo: () => void } | null = null;
   _busy: string | null = null; // which button is writing ("feed" | "sleep" | "wet" | "poopy")
   _error: string | null = null;
   // A sleep still running from before today (a night sleep) isn't in today's entries; found once via
@@ -128,12 +127,10 @@ export class JuniorQuicklog extends LitElement {
   _overnightLoading = false;
   _tick = 0; // bumped every second while a session is running, to redraw the live timer
   _timer?: ReturnType<typeof setInterval>;
-  _toastTimer?: ReturnType<typeof setTimeout>;
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this._stopTimer();
-    if (this._toastTimer) clearTimeout(this._toastTimer);
   }
 
   protected updated(_changed: PropertyValues<this>): void {
@@ -283,33 +280,21 @@ export class JuniorQuicklog extends LitElement {
   /** Clear one side of a recent diaper: unset it (keeping the other), or delete a diaper that only had
    * this side. A toast offers to undo. */
   async _clearDiaper(recent: Entry, which: "wet" | "poopy", key: "wet" | "pooped", other: "wet" | "pooped"): Promise<void> {
+    if (this._busy) return;
+    const ctx = this.ctx!; // this baby's, whichever is shown when Undo is pressed
     const bothSides = recent.wet && recent.pooped;
-    await this._run(which, async () => {
-      if (bothSides) await this.ctx!.ws("babylog/entry/update", { entry_id: recent.id, [key]: false });
-      else await this.ctx!.ws("babylog/entry/delete", { entry_id: recent.id });
-    });
+    await this._run(which, () =>
+      bothSides
+        ? ctx.ws("babylog/entry/update", { entry_id: recent.id, [key]: false })
+        : ctx.ws("babylog/entry/delete", { entry_id: recent.id }));
     if (this._error) return;
-    const undo = bothSides
-      ? () => this._run(which, () => this.ctx!.ws("babylog/entry/update", { entry_id: recent.id, [key]: true }))
-      : () => this._run(which, () => this.ctx!.ws("babylog/entry/add", { kind: "diaper", at: local(recent.at, this._tz), [key]: true, [other]: false }));
-    this._showToast(`Cleared ${which === "wet" ? "wet" : "poopy"} diaper`, () => void undo());
-  }
-
-  _showToast(text: string, undo: () => void): void {
-    if (this._toastTimer) clearTimeout(this._toastTimer);
-    this._toast = { text, undo };
-    this._toastTimer = setTimeout(() => {
-      this._toast = null;
-      this.requestUpdate();
-    }, TOAST_MS);
-    this.requestUpdate();
-  }
-  _undo(): void {
-    const t = this._toast;
-    this._toast = null;
-    if (this._toastTimer) clearTimeout(this._toastTimer);
-    this.requestUpdate();
-    t?.undo();
+    // Not through _run(): the toast shows why an undo failed, and it also works during another write.
+    const undo = async (): Promise<void> => {
+      if (bothSides) await ctx.ws("babylog/entry/update", { entry_id: recent.id, [key]: true });
+      else await ctx.ws("babylog/entry/add", { kind: "diaper", at: local(recent.at, this._tz), [key]: true, [other]: false, text: recent.text || null });
+      this._changed();
+    };
+    showToast(this, { text: `Cleared ${which} diaper`, action: { label: "Undo", run: undo } });
   }
 
   // MARK: render
@@ -321,7 +306,6 @@ export class JuniorQuicklog extends LitElement {
       <div class="head"><h2>Quick log</h2></div>
       <div class="grid">${this._feedBtn()}${this._sleepBtn()}${this._diaperBtn("wet")}${this._diaperBtn("poopy")}</div>
       ${this._error ? html`<div class="err">${this._error}</div>` : nothing}
-      ${this._toast ? this._toastHtml(this._toast) : nothing}
     `;
   }
 
@@ -367,10 +351,6 @@ export class JuniorQuicklog extends LitElement {
     if (action === "add")
       return this._btn(cls, { label: `Add ${name}`, sub: `to ${when} diaper`, tag: which, onClick: () => this._diaperTap(which) });
     return this._btn(cls, { label: `Clear ${name}`, sub: `undo ${when} diaper`, variant: "ghost", tag: which, onClick: () => this._diaperTap(which) });
-  }
-
-  _toastHtml(t: { text: string }): TemplateResult {
-    return html`<div class="toast"><span>${t.text}</span><button @click=${() => this._undo()}>Undo</button></div>`;
   }
 
   static styles = [
@@ -517,33 +497,6 @@ export class JuniorQuicklog extends LitElement {
         color: var(--error-color, #db4437);
         font-size: 13px;
         margin-top: 8px;
-      }
-      /* toast */
-      .toast {
-        position: fixed;
-        left: 50%;
-        bottom: 20px;
-        transform: translateX(-50%);
-        z-index: 10;
-        display: flex;
-        align-items: center;
-        gap: 16px;
-        background: #323232;
-        color: #fff;
-        border-radius: 10px;
-        padding: 12px 16px;
-        font-size: 14px;
-        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3);
-      }
-      .toast button {
-        border: 0;
-        background: none;
-        color: var(--c-wet);
-        font: inherit;
-        font-weight: 700;
-        cursor: pointer;
-        text-transform: uppercase;
-        font-size: 13px;
       }
       /* Phones: no outer card, two columns of buttons, no title. */
       @media (max-width: 870px) {

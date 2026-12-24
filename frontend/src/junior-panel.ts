@@ -362,6 +362,10 @@ export class JuniorPanel extends KitPanel {
         font-family: var(--paper-font-body1_-_font-family, inherit);
         position: relative;
       }
+      /* Phones: toasts at the top, where they cover neither the quick log nor the entry sheet's Save. */
+      :host([narrow]) {
+        --kit-toast-top: calc(8px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
+      }
       .toolbar {
         display: flex;
         align-items: center;
