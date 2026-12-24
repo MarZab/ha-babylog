@@ -1,4 +1,4 @@
-// In place of Home Assistant's types.ts (frontend 20261125.5) for the kit's copies of its elements:
+// In place of Home Assistant's types.ts (frontend 20261125.7) for the kit's copies of its elements:
 // the types the copied files use from Home Assistant's src/types.ts. From ha-integration-kit; do
 // not edit, `mise run kit:update` replaces frontend/src/kit/.
 export type Constructor<T = any> = new (...args: any[]) => T;

@@ -1,7 +1,9 @@
 """What this component's GitHub CI runs: its ci:* tasks (each a job of ci.yaml) and weekly:*
 tasks (each a job of weekly.yaml), the kit's and its own, as mise lists them,
 and the steps the last `mise run kit:update` wrote from kit.toml's [ci.github] steps
-(.copier-answers.yml; a job whose step is not listed is skipped, which counts as passed).
+(.copier-answers.yml; a job whose step is not listed is skipped, which counts as passed). On a
+pull request, a step that is off pull requests by default (HACS's validation) is listed only when
+[ci.github] pull_request names it.
 
 Usage: ci_settings.py   prints `run=`, `weekly=` and `steps=`, JSON lists, for $GITHUB_OUTPUT
 
@@ -11,6 +13,7 @@ Standard library only: CI runs it with mise but nothing else installed.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -21,6 +24,8 @@ ANSWERS = Path(".copier-answers.yml")
 FOLDERS = {"run": "ci", "weekly": "weekly"}
 # answers from before the settings: always with HACS
 STEPS_BEFORE = ["hacs"]
+# ci.yaml's steps that a pull request does not wait for, unless [ci.github] pull_request has them
+OFF_PULL_REQUESTS = ("hacs",)
 
 
 def _scalar(value: str) -> str:
@@ -54,17 +59,22 @@ def task_names() -> list[str]:
     return [task["name"] for task in json.loads(listed)]
 
 
-def settings(text: str, names: list[str]) -> dict[str, list[str]]:
+def settings(text: str, names: list[str], event: str = "") -> dict[str, list[str]]:
     steps = answer_list(text, "ci_github_steps")
+    steps = STEPS_BEFORE if steps is None else steps
+    if event == "pull_request":
+        wanted = answer_list(text, "ci_github_pull_request") or []
+        steps = [s for s in steps if s not in OFF_PULL_REQUESTS or s in wanted]
     return {
         **{key: tasks(names, prefix) for key, prefix in FOLDERS.items()},
-        "steps": STEPS_BEFORE if steps is None else steps,
+        "steps": steps,
     }
 
 
 def main() -> int:
     text = ANSWERS.read_text(encoding="utf-8") if ANSWERS.is_file() else ""
-    for name, values in settings(text, task_names()).items():
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    for name, values in settings(text, task_names(), event).items():
         print(f"{name}={json.dumps(values)}")
     return 0
 

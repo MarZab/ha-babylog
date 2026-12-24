@@ -48,8 +48,9 @@ class ImageError(Exception):
         self.placeholders = {k: str(v) for k, v in placeholders.items()}
 
 
-def _unreadable(path: Path, err: Exception) -> ImageError:
-    """Pillow's and the OS's messages name the full path; users see only the file's name."""
+def picture_unreadable(path: Path, err: Exception) -> ImageError:
+    """The error for a picture that cannot be read, to raise from ``err``. Pillow's and the
+    OS's messages name the full path; users see only the file's name."""
     return ImageError(
         "picture_unreadable", name=path.name, error=str(err).replace(str(path), path.name)
     )
@@ -64,6 +65,9 @@ class Variant:
     data: bytes
     key: str  # identifies this prepared variant, e.g. for an ETag
     hit: bool
+    # Its file in the cache, for a response with Range; None when it is not stored (a limit of 0,
+    # store=False). The cache may evict it at any time: when it is gone, there is ``data``.
+    path: Path | None = None
 
 
 @dataclass
@@ -94,7 +98,7 @@ class VariantCache:
         try:
             st = os.stat(source)
         except OSError as err:  # a missing/unreadable source is picture_unreadable, as render gives
-            raise _unreadable(Path(source), err) from err
+            raise picture_unreadable(Path(source), err) from err
         text = f"{version}|{os.path.realpath(source)}|{st.st_size}|{st.st_mtime_ns}"
         text += f"|{width}x{height}|{fit}"
         if extra:
@@ -129,15 +133,15 @@ class VariantCache:
         target = self.directory / f"{key}.jpg"
         cached = self._read(target)
         if cached is not None:
-            return Variant(cached, key, hit=True)
+            return Variant(cached, key, hit=True, path=target)
         # single-flight: a burst for one variant makes it once, not N times
         with self._maker(key):
             cached = self._read(target)  # another thread may have made it while we waited
             if cached is not None:
-                return Variant(cached, key, hit=True)
+                return Variant(cached, key, hit=True, path=target)
             data = make()
             self._store(target, data)
-            return Variant(data, key, hit=False)
+            return Variant(data, key, hit=False, path=target)
 
     def _read(self, target: Path) -> bytes | None:
         """The variant's bytes, touched for recently-used order; None when it is not there."""

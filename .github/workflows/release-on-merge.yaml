@@ -8,8 +8,8 @@ name: release-on-merge
 # first push, a version set by hand). The push job then makes and pushes the tag: the only job
 # with a token that can write, and it runs nothing but git.
 # Then release.yaml publishes it in the same run: GitHub starts no workflow for a tag pushed with
-# GITHUB_TOKEN. The pull request's CI is the gate when main is
-# protected (required checks, up to date before merging).
+# GITHUB_TOKEN. It does not run CI again: the pull request's checks are the gate, so protect main
+# (required checks, up to date before merging).
 on:
   push:
     branches: [main]
@@ -29,7 +29,7 @@ jobs:
         with:
           fetch-depth: 0 # the tags and the commits since the last one
           persist-credentials: false
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           cache: false # a release uses no cache
       - id: tag

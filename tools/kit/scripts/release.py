@@ -152,14 +152,31 @@ TAGGER = (
 )
 
 
+_origin: dict[str, str] | None = None
+_origin_asked = False
+
+
+def origin_refs() -> dict[str, str] | None:
+    """origin's branches and tags, {ref: commit}; None when it cannot be reached. Asked once a
+    run: every connection to origin may ask for a key or a password, so the checks share one,
+    and the push is the only other."""
+    global _origin, _origin_asked
+    if not _origin_asked:
+        _origin_asked = True
+        try:
+            lines = git("ls-remote", "--heads", "--tags", "origin").splitlines()
+        except subprocess.CalledProcessError:
+            _origin = None
+        else:
+            _origin = {ref: sha for sha, ref in (line.split(maxsplit=1) for line in lines)}
+    return _origin
+
+
 def tagged(tag: str) -> bool:
     """Whether the tag exists here or on origin (origin unreachable: here only)."""
     if git("tag", "--list", tag):
         return True
-    try:
-        return bool(git("ls-remote", "--tags", "origin", f"refs/tags/{tag}"))
-    except subprocess.CalledProcessError:
-        return False
+    return f"refs/tags/{tag}" in (origin_refs() or {})
 
 
 def release_branch(version: str) -> str:
@@ -187,13 +204,12 @@ def check_tree(
         problems.append("the working tree has uncommitted changes")
     if git("tag", "--list", tag):
         problems.append(f"tag {tag} already exists")
-    try:  # before anything changes: a push that fails later would leave a commit behind
-        git("ls-remote", "--heads", "origin")
-    except subprocess.CalledProcessError:
+    # before anything changes: a push that fails later would leave a commit behind
+    refs = origin_refs()
+    if refs is None:
         problems.append("origin cannot be reached (git remote add origin <url>?)")
-    else:
-        if git("ls-remote", "--tags", "origin", f"refs/tags/{tag}"):
-            problems.append(f"origin already has tag {tag}")
+    elif f"refs/tags/{tag}" in refs:
+        problems.append(f"origin already has tag {tag}")
     return problems
 
 
@@ -220,12 +236,9 @@ def check_branch(branch: str, *, other_branch: bool = False) -> list[str]:
         )
     if branch == default and other_branch:
         problems.append(f"--branch is for another branch than {default}: drop it")
-    try:
-        found = git("ls-remote", "origin", f"refs/heads/{branch}")
-    except subprocess.CalledProcessError:
-        return problems  # check_tree says origin cannot be reached
-    if found:  # origin has the branch (otherwise the push creates it)
-        remote = found.split()[0]
+    remote = (origin_refs() or {}).get(f"refs/heads/{branch}")
+    # None: origin cannot be reached (check_tree says so), or the push creates the branch
+    if remote:
         here = subprocess.run(
             ["git", "merge-base", "--is-ancestor", remote, "HEAD"], capture_output=True, check=False
         )
@@ -238,11 +251,8 @@ def check_new_branch(name: str) -> list[str]:
     problems = []
     if git("branch", "--list", name):
         problems.append(f"branch {name} already exists here (git branch -D {name}?)")
-    try:
-        if git("ls-remote", "origin", f"refs/heads/{name}"):
-            problems.append(f"origin already has branch {name}: is its pull request open?")
-    except subprocess.CalledProcessError:
-        pass  # check_tree says origin cannot be reached
+    if f"refs/heads/{name}" in (origin_refs() or {}):  # unreachable: check_tree says so
+        problems.append(f"origin already has branch {name}: is its pull request open?")
     return problems
 
 

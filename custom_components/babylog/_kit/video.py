@@ -33,16 +33,19 @@ message, for the integration to map and translate (as the imaging feature's ``Im
 (name, limit) for one past ``MAX_BYTES``. ``still_image_time()`` does not raise; it is ``None``.
 The ffmpeg outputs add ``video_transcode_failed`` (name, error) when ffmpeg fails,
 ``video_invalid_tier`` (tier, allowed) for a preset name ``transcode_tier`` does not know,
-``video_invalid_size`` (width, height) for a poster size that is not positive, and
+``video_invalid_size`` (width, height) for a poster size that is not positive,
+``video_invalid_fit`` (fit, allowed) for a poster's fit that is not one of ``FITS``, and
 ``video_invalid_motion`` (reason) when ``motion`` is not given exactly one of ``fps``/``count``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+import contextlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import errno
+import itertools
 import math
 import os
 from pathlib import Path
@@ -50,12 +53,16 @@ import re
 import struct
 import subprocess
 import tempfile
-from typing import TYPE_CHECKING, BinaryIO, Final
+import time
+from typing import TYPE_CHECKING, Any, BinaryIO, Final, Literal
 
 from .variants import Variant, VariantCache
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
+
+type Fit = Literal["cover", "contain"]
+FITS: Final = ("cover", "contain")
 
 # Refuse a file past this before reading its boxes: metadata is read from the box tree, not the
 # payload, but a sanity bound keeps a crafted or truncated file from driving huge reads.
@@ -67,6 +74,13 @@ _STILL_IMAGE_KEY: Final = "com.apple.quicktime.still-image-time"
 # A moov larger than this is not read into memory (metadata boxes are small; this guards a crafted
 # header that claims a huge moov).
 _MAX_MOOV: Final = 64 * 1024 * 1024
+# At most this many top-level boxes are looked at for the moov: a file can be all empty ones.
+_MAX_BOXES: Final = 1_000_000
+# still_image_time() reads at most this many samples (over two hours at 120 a second), and this many
+# bytes of them, in all the tracks of a file: a table can claim 2^32 equal samples in 12 bytes, and
+# any number of tracks can name the same ones.
+_MAX_SAMPLES: Final = 1_000_000
+_MAX_SAMPLE_BYTES: Final = 64 * 1024 * 1024
 
 
 class VideoError(Exception):
@@ -87,7 +101,7 @@ class VideoInfo:
     codec: str | None  # the video sample format, e.g. "avc1" (H.264), "hvc1"/"hev1" (HEVC)
     width: int  # display width in pixels (track-header dimensions, swapped for a 90/270 rotation)
     height: int
-    duration: float  # seconds
+    duration: float  # seconds, or 0 when the file does not say
     created: datetime | None  # UTC, or None when the file records no creation time
     rotation: int  # display rotation in degrees: 0, 90, 180 or 270 (from the track-header matrix)
 
@@ -164,7 +178,9 @@ def _top_level(f: BinaryIO, file_size: int) -> Iterator[tuple[bytes, int, int]]:
 def _read_moov(f: BinaryIO, file_size: int) -> tuple[bytes, bytes]:
     """(ftyp payload, moov payload). Raises KeyError when either is missing."""
     ftyp = moov = None
-    for btype, offset, size in _top_level(f, file_size):
+    for btype, offset, size in itertools.islice(_top_level(f, file_size), _MAX_BOXES):
+        if ftyp is not None and moov is not None:
+            break
         if btype == b"ftyp" and ftyp is None:
             f.seek(offset)
             ftyp = f.read(min(size, 256))
@@ -182,7 +198,7 @@ def _read_moov(f: BinaryIO, file_size: int) -> tuple[bytes, bytes]:
 
 
 def _mvhd(moov: bytes) -> tuple[int, int, int]:
-    """(timescale, duration, creation time) from the movie header."""
+    """(timescale, duration, creation time) from the movie header; a duration of 0 is unknown."""
     payload = _first(moov, b"mvhd")
     if payload is None or len(payload) < 4:
         raise ValueError("mvhd")
@@ -191,7 +207,12 @@ def _mvhd(moov: bytes) -> tuple[int, int, int]:
         creation, _mod, timescale, duration = struct.unpack_from(">QQIQ", payload, 4)
     else:
         creation, _mod, timescale, duration = struct.unpack_from(">IIII", payload, 4)
-    return timescale, duration, creation
+    return timescale, _known(duration, version), creation
+
+
+def _known(duration: int, version: int) -> int:
+    """A header's duration, or 0 when it is all ones: unknown, by the specification."""
+    return 0 if duration == (1 << (64 if version == 1 else 32)) - 1 else duration
 
 
 def _track_dimensions(trak: bytes) -> tuple[int, int]:
@@ -237,6 +258,23 @@ def _media_timescale(trak: bytes) -> int | None:
     return int(struct.unpack_from(">I", mdhd, 4 + 8)[0])  # after creation(4) + modification(4)
 
 
+def _media_length(trak: bytes) -> float:
+    """The length of a track's media in seconds, before its edit list trims it: from its header,
+    else from the times of its samples. 0 when neither says."""
+    mdhd = _path(trak, b"mdia", b"mdhd")
+    timescale = _media_timescale(trak)
+    if not mdhd or not timescale:
+        return 0.0
+    # after the version and flags, two times and the timescale
+    fmt, at = (">Q", 24) if mdhd[0] == 1 else (">I", 16)
+    length = _known(struct.unpack_from(fmt, mdhd, at)[0], mdhd[0])
+    if not length:
+        stts = _path(trak, b"mdia", b"minf", b"stbl", b"stts")
+        with contextlib.suppress(ValueError, struct.error):  # a table that does not fit its box
+            length = sum(count * delta for count, delta in _parse_stts(stts)) if stts else 0
+    return length / timescale
+
+
 def _codec(trak: bytes) -> str | None:
     stsd = _path(trak, b"mdia", b"minf", b"stbl", b"stsd")
     if stsd is None or len(stsd) < 16:
@@ -251,6 +289,13 @@ def _content_type(brand: str) -> str:
 # ---------------------------------------------------------------- inspect
 
 
+def _why(err: Exception, path: Path) -> str:
+    """An error's text for a user: the operating system's messages name the file's full path."""
+    if isinstance(err, OSError) and err.strerror:
+        return err.strerror
+    return str(err).replace(str(path), path.name)
+
+
 def inspect(path: Path) -> VideoInfo:
     """Read a video's metadata from its boxes. Raises ``VideoError`` for a file that is not a
     readable video (``video_unreadable``) or is larger than ``MAX_BYTES`` (``video_too_large``)."""
@@ -258,7 +303,7 @@ def inspect(path: Path) -> VideoInfo:
     try:
         file_size = os.path.getsize(path)
     except OSError as err:
-        raise VideoError("video_unreadable", name=path.name, error=str(err)) from err
+        raise VideoError("video_unreadable", name=path.name, error=_why(err, path)) from err
     if file_size > MAX_BYTES:
         raise VideoError("video_too_large", name=path.name, limit=MAX_BYTES // 1024**2)
     try:
@@ -277,15 +322,16 @@ def inspect(path: Path) -> VideoInfo:
         if rotation in (90, 270):  # the display is turned on its side: report the displayed shape
             width, height = height, width
         codec = _codec(video)
+        length = duration / timescale if timescale and duration else _media_length(video)
     except (KeyError, ValueError, struct.error, OSError, UnicodeDecodeError) as err:
-        raise VideoError("video_unreadable", name=path.name, error=str(err)) from err
+        raise VideoError("video_unreadable", name=path.name, error=_why(err, path)) from err
     return VideoInfo(
         content_type=_content_type(brand),
         brand=brand,
         codec=codec,
         width=width,
         height=height,
-        duration=duration / timescale if timescale else 0.0,
+        duration=length,
         created=_creation_datetime(creation),
         rotation=rotation,
     )
@@ -323,62 +369,74 @@ def _table(stbl: bytes, want: bytes) -> bytes | None:
     return _first(stbl, want)
 
 
+@dataclass
+class _Budget:
+    """What is left to read of a file's metadata samples, for all its tracks together."""
+
+    samples: int
+    size: int  # bytes
+
+    def take(self, samples: int, size: int) -> None:
+        self.samples -= samples
+        self.size -= size
+        if self.samples < 0 or self.size < 0:
+            raise ValueError("more samples than are read, or than fit the file")
+
+
+def _entries(payload: bytes, fmt: str, *, count_at: int = 4) -> list[tuple[Any, ...]]:
+    """The entries of a table: a 32-bit count, then that many of ``fmt``. ValueError when they do
+    not fit the box, before anything is read for them."""
+    (count,) = struct.unpack_from(">I", payload, count_at)
+    start, size = count_at + 4, struct.calcsize(fmt)
+    if count > _MAX_SAMPLES or start + count * size > len(payload):
+        raise ValueError(f"a table of {count} entries does not fit its box")
+    return list(struct.iter_unpack(fmt, payload[start : start + count * size]))
+
+
 def _parse_stts(payload: bytes) -> list[tuple[int, int]]:
-    count = struct.unpack_from(">I", payload, 4)[0]
-    return [struct.unpack_from(">II", payload, 8 + 8 * i) for i in range(count)]
+    return [(count, delta) for count, delta in _entries(payload, ">II")]
 
 
-def _parse_stsz(payload: bytes) -> list[int]:
+def _parse_stsz(payload: bytes, budget: _Budget) -> list[int]:
+    """The size of each sample, taken from the ``budget`` (ValueError when they are over it). With
+    one size for all of them there is no table, so the box does not bound their number."""
     sample_size, sample_count = struct.unpack_from(">II", payload, 4)
     if sample_size:
+        budget.take(sample_count, sample_size * sample_count)
         return [sample_size] * sample_count
-    return [struct.unpack_from(">I", payload, 12 + 4 * i)[0] for i in range(sample_count)]
+    sizes = [size for (size,) in _entries(payload, ">I", count_at=8)]
+    budget.take(len(sizes), sum(sizes))
+    return sizes
 
 
 def _parse_stsc(payload: bytes) -> list[tuple[int, int, int]]:
-    count = struct.unpack_from(">I", payload, 4)[0]
-    return [struct.unpack_from(">III", payload, 8 + 12 * i) for i in range(count)]
+    return [(first, spc, desc) for first, spc, desc in _entries(payload, ">III")]
 
 
 def _parse_chunk_offsets(stbl: bytes) -> list[int]:
-    stco = _table(stbl, b"stco")
-    if stco is not None:
-        count = struct.unpack_from(">I", stco, 4)[0]
-        return [struct.unpack_from(">I", stco, 8 + 4 * i)[0] for i in range(count)]
-    co64 = _table(stbl, b"co64")
-    if co64 is not None:
-        count = struct.unpack_from(">I", co64, 4)[0]
-        return [struct.unpack_from(">Q", co64, 8 + 8 * i)[0] for i in range(count)]
+    for box, fmt in ((b"stco", ">I"), (b"co64", ">Q")):
+        table = _table(stbl, box)
+        if table is not None:
+            return [offset for (offset,) in _entries(table, fmt)]
     return []
 
 
 def _sample_file_offsets(
     sizes: list[int], stsc: list[tuple[int, int, int]], chunks: list[int]
 ) -> list[int]:
-    """The absolute file offset of each sample, from the sample-to-chunk and chunk-offset tables."""
+    """The absolute file offset of each sample, from the sample-to-chunk and chunk-offset tables.
+    ValueError when the runs of chunks do not start at 1 and ascend."""
     if not sizes or not stsc or not chunks:
         return []
-    # samples-per-chunk for every chunk, expanded from the stsc runs
-    per_chunk: list[int] = []
-    for run, (first, spc, _desc) in enumerate(stsc):
-        last = stsc[run + 1][0] - 1 if run + 1 < len(stsc) else len(chunks)
-        for _ in range(first, last + 1):
-            per_chunk.append(spc)
+    firsts = [first for first, _spc, _desc in stsc]
+    if firsts[0] != 1 or any(a >= b for a, b in itertools.pairwise(firsts)):
+        raise ValueError("the runs of chunks are not in order")
     offsets: list[int] = []
-    sample = 0
-    for chunk_index, chunk_offset in enumerate(chunks):
-        spc = (
-            per_chunk[chunk_index]
-            if chunk_index < len(per_chunk)
-            else (per_chunk[-1] if per_chunk else 0)
-        )
-        pos = chunk_offset
-        for _ in range(spc):
-            if sample >= len(sizes):
-                return offsets
-            offsets.append(pos)
-            pos += sizes[sample]
-            sample += 1
+    for (first, spc, _desc), following in zip(stsc, [*firsts[1:], len(chunks) + 1], strict=True):
+        for pos in chunks[first - 1 : following - 1]:
+            for size in sizes[len(offsets) : len(offsets) + spc]:
+                offsets.append(pos)
+                pos += size
     return offsets
 
 
@@ -417,21 +475,8 @@ def _parse_elst(trak: bytes) -> list[tuple[int, int, int, int]]:
     elst = _first(edts, b"elst")
     if elst is None or len(elst) < 8:
         return []
-    version = elst[0]
-    count = struct.unpack_from(">I", elst, 4)[0]
-    out: list[tuple[int, int, int, int]] = []
-    off = 8
-    for _ in range(count):
-        if version == 1:
-            dur, media_time = struct.unpack_from(">Qq", elst, off)
-            off += 16
-        else:
-            dur, media_time = struct.unpack_from(">Ii", elst, off)
-            off += 8
-        rate_int, rate_frac = struct.unpack_from(">hh", elst, off)
-        off += 4
-        out.append((dur, media_time, rate_int, rate_frac))
-    return out
+    fmt = ">Qqhh" if elst[0] == 1 else ">Iihh"
+    return [(dur, at, whole, frac) for dur, at, whole, frac in _entries(elst, fmt)]
 
 
 def _presentation_time(
@@ -473,10 +518,11 @@ def still_image_time(path: Path) -> float | None:
                 movie_timescale: int | None = _mvhd(moov)[0]
             except ValueError, struct.error:
                 movie_timescale = None  # the edit-list mapping needs the movie timescale
+            budget = _Budget(_MAX_SAMPLES, min(file_size, _MAX_SAMPLE_BYTES))
             for _, trak in _iter_boxes(moov):
                 if _handler(trak) != b"meta":
                     continue
-                result = _still_image_time_of_track(f, trak, movie_timescale)
+                result = _still_image_time_of_track(f, file_size, trak, movie_timescale, budget)
                 if result is not None:
                     return result
     except KeyError, ValueError, struct.error, OSError, UnicodeDecodeError, IndexError:
@@ -485,7 +531,7 @@ def still_image_time(path: Path) -> float | None:
 
 
 def _still_image_time_of_track(
-    f: BinaryIO, trak: bytes, movie_timescale: int | None
+    f: BinaryIO, file_size: int, trak: bytes, movie_timescale: int | None, budget: _Budget
 ) -> float | None:
     stbl = _path(trak, b"mdia", b"minf", b"stbl")
     timescale = _media_timescale(trak)
@@ -506,11 +552,13 @@ def _still_image_time_of_track(
     if stts_box is None or stsz_box is None or stsc_box is None:
         return None
     stts = _parse_stts(stts_box)
-    sizes = _parse_stsz(stsz_box)
+    sizes = _parse_stsz(stsz_box, budget)
     offsets = _sample_file_offsets(sizes, _parse_stsc(stsc_box), _parse_chunk_offsets(stbl))
     if len(offsets) != len(sizes) or not offsets:
         return None
     for index, (offset, size) in enumerate(zip(offsets, sizes, strict=False)):
+        if offset + size > file_size:
+            return None
         f.seek(offset)
         if _sample_has_key(f.read(size), key_id):
             media_time = _sample_decode_time(stts, index)
@@ -525,7 +573,7 @@ def _still_image_time_of_track(
 # different value from the imaging feature's ``VERSION``, so one cache holds both without collision;
 # bump it when a video output changes and old video variants age out (browsers fetch at a new key)
 # while imaging's variants in the same cache are untouched.
-VIDEO_VERSION: Final = "video1"
+VIDEO_VERSION: Final = "video2"
 
 # The still/motion JPEG quality (ffmpeg's mjpeg ``-q:v``, 2 best .. 31 worst). mjpeg writes a
 # baseline JPEG, which small displays (ESPHome) decode; the imaging feature writes baseline too.
@@ -550,7 +598,12 @@ _MOTION_MAX_SIDE: Final = 1280  # a full-frame display fits; the edge caller pic
 _MOTION_MAX_FPS: Final = 30.0  # the sampling rate ceiling (a real-time loop)
 _MOTION_MIN_COUNT: Final = 1  # the evenly-spaced-frame count range (a filmstrip)
 _MOTION_MAX_COUNT: Final = 240
-_MOTION_MAX_DURATION: Final = 30.0  # the sampled window's length ceiling, seconds
+_MOTION_MAX_DURATION: Final = 30.0  # the sampled window's length ceiling (fps mode), seconds
+_MOTION_MAX_SPAN: Final = 86400.0  # ... and in count mode, whose frames are bounded anyway
+# A filmstrip of a window longer than _MOTION_MAX_DURATION, with its frames at least this many
+# seconds apart, seeks to each frame. Decoding everything in between costs more, unless the clip's
+# keyframes are far apart (_keyframe_gap): most clips have one every second or two.
+_MOTION_SEEK_STEP: Final = 2.0
 _MOTION_MAX_FRAMES: Final = 300  # an overall hard cap on frames produced in one run
 
 
@@ -621,16 +674,21 @@ def ffmpeg_binary(hass: HomeAssistant) -> str:
 def _run(args: list[str], *, name: str, timeout: float) -> bytes:
     """Run ffmpeg (``args`` after the binary) and return its stdout. Any failure — a missing binary,
     a timeout, or a non-zero exit — is a ``video_transcode_failed`` naming the file and ffmpeg's
-    last words, never a raw subprocess error."""
+    last words (with file names in place of the paths it was given), never a raw subprocess
+    error."""
     try:
         done = subprocess.run(args, capture_output=True, timeout=timeout, check=True)
-    except FileNotFoundError as err:
-        raise VideoError("video_transcode_failed", name=name, error=str(err)) from err
+    except OSError as err:  # no such program, or not one that runs
+        said = f"{os.path.basename(args[0])}: {err.strerror}"
+        raise VideoError("video_transcode_failed", name=name, error=said) from err
     except subprocess.TimeoutExpired as err:
         raise VideoError("video_transcode_failed", name=name, error="ffmpeg timed out") from err
     except subprocess.CalledProcessError as err:
         tail = (err.stderr or b"").decode("utf-8", "replace").strip().splitlines()[-3:]
-        raise VideoError("video_transcode_failed", name=name, error=" ".join(tail)) from err
+        said = " ".join(tail)
+        for path in (arg for arg in args[1:] if os.path.isabs(arg)):
+            said = said.replace(path, os.path.basename(path))
+        raise VideoError("video_transcode_failed", name=name, error=said) from err
     return done.stdout
 
 
@@ -640,8 +698,24 @@ def _base_args(ffmpeg: str) -> list[str]:
 
 
 def _cover(width: int, height: int) -> str:
-    """A scale+crop filter filling exactly width x height (overhang cut): the still/motion fit."""
-    return f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
+    """A crop+scale filter filling exactly width x height (overhang cut): the still/motion fit.
+    ``sar`` is the shape of the video's pixels, which are not always square. Cut first, so that no
+    shape a file claims makes a picture larger than asked for on the way. ``exact``: ffmpeg
+    otherwise rounds the crop of a 4:2:0 video down to even numbers."""
+    return (
+        f"crop=w='max(1,min(iw,round(ih*{width}/{height}/sar)))'"
+        f":h='max(1,min(ih,round(iw*sar*{height}/{width})))':exact=1"
+        f",scale={width}:{height},setsar=1"
+    )
+
+
+def _contain(width: int, height: int) -> str:
+    """A scale filter fitting the whole picture inside width x height, scaled up too. ``dar`` is
+    the shape it is shown in, with pixels that are not square counted in."""
+    return (
+        f"scale=w='max(1,round(min({width},{height}*dar)))'"
+        f":h='max(1,round(min({height},{width}/dar)))',setsar=1"
+    )
 
 
 def _source(source: Path) -> Path:
@@ -682,9 +756,10 @@ def _still_jpeg(
     height: int,
     name: str,
     *,
+    fit: Fit = "cover",
     ignore_editlist: bool = False,
 ) -> bytes:
-    """One baseline-JPEG still from ``source`` at time ``at``, filling width x height. With
+    """One baseline-JPEG still from ``source`` at time ``at``, fitted to width x height. With
     ``ignore_editlist`` the file's edit lists are ignored, so ``at`` is a media time and a trimmed
     clip's frames outside its presented window are still reachable (an editor's scrubber)."""
     args = [
@@ -697,7 +772,7 @@ def _still_jpeg(
         "-frames:v",
         "1",
         "-vf",
-        _cover(width, height),
+        (_contain if fit == "contain" else _cover)(width, height),
         "-q:v",
         str(_JPEG_Q),
         "-f",
@@ -716,28 +791,40 @@ def poster(
     ffmpeg: str,
     width: int,
     height: int,
+    fit: Fit = "cover",
     *,
     at: float | None = None,
     store: bool = True,
     ignore_editlist: bool = False,
 ) -> Variant:
-    """A still JPEG from the video, filling exactly ``width`` x ``height`` (cover), through the
-    shared cache. ``at`` is the time to grab (seconds); it defaults to the Live Photo hero-frame
-    time (``still_image_time``) when there is one, else the clip midpoint. A concurrent burst for
-    one key runs ffmpeg once (the cache's single-flight). ``store=False`` makes a one-off without
-    caching it. ``ignore_editlist`` grabs on the media timeline (a trimmed clip's full range), kept
-    distinct in the key. The time and size are in the key, so different stills never collide."""
+    """A still JPEG from the video through the shared cache: ``cover`` fills exactly ``width`` x
+    ``height``, ``contain`` fits the whole picture inside it, in the shape the video is shown in
+    and scaled up too, as ``render()`` does with a picture. ``at`` is the time to grab (seconds); it
+    defaults to the Live Photo hero-frame time (``still_image_time``) when there is one, else the
+    clip midpoint. A concurrent burst for one key runs ffmpeg once (the cache's single-flight).
+    ``store=False`` makes a one-off without caching it. ``ignore_editlist`` grabs on the media
+    timeline (a trimmed clip's full range), kept distinct in the key. The time and size are in the
+    key, so different stills never collide."""
     if width <= 0 or height <= 0:
         raise VideoError("video_invalid_size", width=width, height=height)
+    if fit not in FITS:
+        raise VideoError("video_invalid_fit", fit=str(fit), allowed=", ".join(FITS))
     source = _source(source)
     when = _poster_time(source, at)
     return cache.get(
         source,
         width,
         height,
-        "cover",
+        fit,
         lambda: _still_jpeg(
-            ffmpeg, source, when, width, height, source.name, ignore_editlist=ignore_editlist
+            ffmpeg,
+            source,
+            when,
+            width,
+            height,
+            source.name,
+            fit=fit,
+            ignore_editlist=ignore_editlist,
         ),
         extra=f"poster|{round(when * 1000)}ms{'|nedit' if ignore_editlist else ''}",
         store=store,
@@ -748,9 +835,12 @@ def poster(
 def _mp4(
     ffmpeg: str, source: Path, long_edge: int, crf: int, maxrate: str | None, name: str
 ) -> bytes:
-    """A faststart H.264/MP4 of ``source`` scaled to ``long_edge`` at ``crf`` (needs a seekable
+    """A faststart H.264/MP4 of ``source`` scaled down to ``long_edge`` at ``crf`` (needs a seekable
     output, so a temp file)."""
-    vf = f"scale={long_edge}:{long_edge}:force_original_aspect_ratio=decrease:force_divisible_by=2"
+    vf = (
+        f"scale=w='min({long_edge},iw)':h='min({long_edge},ih)'"
+        ":force_original_aspect_ratio=decrease:force_divisible_by=2"
+    )
     args = [
         *_base_args(ffmpeg),
         "-i",
@@ -885,6 +975,114 @@ def _motion_frames(
     return frames
 
 
+def _video_trak(source: Path) -> bytes | None:
+    """The video track's box, or None when the file has none the kit can read."""
+    try:
+        with source.open("rb") as f:
+            _ftyp, moov = _read_moov(f, os.path.getsize(source))
+        return next((trak for _, trak in _iter_boxes(moov) if _handler(trak) == b"vide"), None)
+    except KeyError, OSError:
+        return None
+
+
+def _untrimmed_length(source: Path) -> float:
+    """The length of the video track without its edit list, in seconds; 0 when unknown."""
+    trak = _video_trak(source)
+    try:
+        return _media_length(trak) if trak else 0.0
+    except ValueError, struct.error:
+        return 0.0
+
+
+def _keyframe_gap(source: Path) -> float:
+    """The mean time between keyframes, in seconds; 0 when every frame is one, or unknown."""
+    trak = _video_trak(source)
+    stss = _path(trak, b"mdia", b"minf", b"stbl", b"stss") if trak else None
+    if stss is None or len(stss) < 8:
+        return 0.0
+    (keyframes,) = struct.unpack_from(">I", stss, 4)
+    return _untrimmed_length(source) / keyframes if keyframes else 0.0
+
+
+def _shown_frame(
+    ffmpeg: str,
+    source: Path,
+    at: float,
+    width: int,
+    height: int,
+    name: str,
+    *,
+    ignore_editlist: bool,
+    timeout: float,
+) -> bytes:
+    """The baseline JPEG of the frame on show at ``at``, which can have started long before (a
+    variable frame rate); empty when the picture has ended by then. ``_still_jpeg`` gives the next
+    frame that starts instead."""
+    args = [
+        *_base_args(ffmpeg),
+        *(["-ignore_editlist", "1"] if ignore_editlist else []),
+        "-noaccurate_seek",  # from the keyframe before, whose times are below 0 then
+        "-ss",
+        f"{at:.3f}",
+        "-i",
+        str(source),
+        "-frames:v",
+        "1",
+        "-vf",
+        # fps gives the frame on show at 0, to the millisecond. With the format named, ffmpeg opens
+        # the encoder also when no frame comes, and ends without an error.
+        f"fps=1000:start_time=0,{_cover(width, height)},format=yuvj420p",
+        "-q:v",
+        str(_JPEG_Q),
+        "-f",
+        "mjpeg",
+        "pipe:1",
+    ]
+    try:
+        return _run(args, name=name, timeout=timeout)
+    except VideoError as err:
+        if "received no packets" in err.placeholders["error"]:  # no frame, and an error for it
+            return b""
+        raise
+
+
+def _spaced_frames(
+    ffmpeg: str,
+    source: Path,
+    width: int,
+    height: int,
+    *,
+    count: int,
+    start: float,
+    span: float,
+    name: str,
+    ignore_editlist: bool,
+) -> list[bytes]:
+    """``count`` baseline-JPEG frames evenly spaced over ``[start, start+span]``, each its own seek:
+    the frames ``_motion_frames`` takes (on show in the middle of each part), without decoding what
+    is between them. Fewer when the picture ends sooner, and the one at ``start`` when it ends
+    before the first of them. All the runs share one transcode's timeout."""
+    deadline = time.monotonic() + _TRANSCODE_TIMEOUT
+
+    def shown(at: float) -> bytes:
+        return _shown_frame(
+            ffmpeg,
+            source,
+            at,
+            width,
+            height,
+            name,
+            ignore_editlist=ignore_editlist,
+            timeout=max(0.0, deadline - time.monotonic()),
+        )
+
+    times = (start + (index + 0.5) * span / count for index in range(count))
+    frames = list(itertools.takewhile(bool, map(shown, times))) or [shown(start)]
+    if not frames[0]:
+        raise VideoError("video_transcode_failed", name=name, error="no motion frames")
+    return frames
+
+
 def _pack(frames: list[bytes]) -> bytes:
     """Pack the frames into one cache blob: a count, then each frame length-prefixed."""
     out = [struct.pack(">I", len(frames))]
@@ -923,8 +1121,12 @@ def motion(
     ``[start, start+duration]`` — a real-time loop) or ``count`` (that many frames evenly spaced
     across the window — a filmstrip); giving both or neither is ``video_invalid_motion``. With
     ``duration`` None the window runs to the end of the clip. Every argument is clamped to generic
-    cost guards (width/height 16..1280, fps (0, 30], count 1..240, duration (0, 30]s, and an overall
-    cap of ``_MOTION_MAX_FRAMES`` frames) so an edge caller cannot blow up the cache or a transcode.
+    cost guards (width/height 16..1280, fps (0, 30], count 1..240, duration (0, 30]s with ``fps``,
+    and an overall cap of ``_MOTION_MAX_FRAMES`` frames) so an edge caller cannot blow up the cache
+    or a transcode. With ``count`` the window may be the whole of a long clip: the number of frames
+    bounds the result, and frames far apart are each sought (``_spaced_frames``) where the clip's
+    keyframes make that cheaper than decoding all of it. There are fewer frames when the picture
+    ends before the window does. With ``ignore_editlist`` the window is on the media timeline.
 
     The whole sequence is one cache variant (keyed on the size, rate, window and ``VIDEO_VERSION``),
     so a concurrent burst runs ffmpeg once (single-flight) and the LRU rules apply to it as a unit;
@@ -937,10 +1139,12 @@ def motion(
     height = _clamp_int(int(height), _MOTION_MIN_SIDE, _MOTION_MAX_SIDE)
     start = max(0.0, float(start))
     if duration is not None:
-        duration = _clamp_float(float(duration), 0.0, _MOTION_MAX_DURATION)
+        longest = _MOTION_MAX_DURATION if fps is not None else _MOTION_MAX_SPAN
+        duration = _clamp_float(float(duration), 0.0, longest)
         if duration <= 0.0:
             raise VideoError("video_invalid_motion", reason="duration must be positive")
 
+    seek_span: float | None = None  # set: each frame is sought, over this many seconds
     if fps is not None:
         rate = _clamp_float(float(fps), 0.0, _MOTION_MAX_FPS)
         if rate <= 0.0:
@@ -955,13 +1159,15 @@ def motion(
         count = _clamp_int(int(count), _MOTION_MIN_COUNT, _MOTION_MAX_COUNT)
         span = duration
         if span is None:  # a count over the whole clip needs the clip length, to space the frames
-            try:
-                span = max(0.0, inspect(source).duration - start)
-            except VideoError:
-                span = 0.0
-            span = min(span, _MOTION_MAX_DURATION)
+            length = _untrimmed_length(source) if ignore_editlist else 0.0
+            if not length:
+                with contextlib.suppress(VideoError):
+                    length = inspect(source).duration
+            span = _clamp_float(length - start, 0.0, _MOTION_MAX_SPAN)
         sample_fps = count / span if span > 0 else None  # None: take consecutive frames
         max_frames = min(_MOTION_MAX_FRAMES, count)
+        if span > _MOTION_MAX_DURATION and span / count >= _MOTION_SEEK_STEP:
+            seek_span = span
         mode = f"count{count}"
 
     source = _source(source)
@@ -970,13 +1176,22 @@ def motion(
         f"motion|{width}x{height}|{mode}|start{start:.3f}|"
         f"dur{'full' if duration is None else f'{duration:.3f}'}{nedit}"
     )
-    variant = cache.get(
-        source,
-        width,
-        height,
-        "motion",
-        lambda: _pack(
-            _motion_frames(
+
+    def make() -> bytes:
+        if seek_span is not None and _keyframe_gap(source) <= 2 * seek_span / max_frames:
+            frames = _spaced_frames(
+                ffmpeg,
+                source,
+                width,
+                height,
+                count=max_frames,
+                start=start,
+                span=seek_span,
+                name=source.name,
+                ignore_editlist=ignore_editlist,
+            )
+        else:
+            frames = _motion_frames(
                 ffmpeg,
                 source,
                 width,
@@ -988,7 +1203,14 @@ def motion(
                 name=source.name,
                 ignore_editlist=ignore_editlist,
             )
-        ),
+        return _pack(frames)
+
+    variant = cache.get(
+        source,
+        width,
+        height,
+        "motion",
+        make,
         extra=extra,
         store=store,
         version=VIDEO_VERSION,

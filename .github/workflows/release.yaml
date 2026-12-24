@@ -6,8 +6,9 @@ name: release
 # same run: GitHub starts no workflow for a tag pushed with GITHUB_TOKEN; the caller grants
 # `contents: write`, the publish job needs it), or on a tag pushed by hand (--branch).
 # Attached: <domain>.zip with a frontend (a panel or cards), and the extra files [tool.kit.release] in pyproject.toml names.
-# Nothing is published unless the tag passes CI (ci.yaml: every ci:* task, and HACS's
-# validation with the hacs step). The build runs with read access only; publishing is a job of its own that
+# A tag pushed by hand is published only after it passes CI (ci.yaml: every ci:* task, and
+# HACS's validation with the hacs step). Called with a tag, CI is not run again: the merged pull
+# request's checks were the gate, and ci.yaml runs on the push to main besides. The build runs with read access only; publishing is a job of its own that
 # runs no third-party code, so a bad build dependency never holds the token that can release.
 on:
   push:
@@ -28,17 +29,20 @@ env:
 
 jobs:
   ci:
+    if: ${{ !inputs.tag }} # a pushed tag; a caller's tag passed its pull request's checks
     uses: ./.github/workflows/ci.yaml # zizmor: ignore[self-repository] GitHub documents ./ for a workflow in the same repository
 
   build:
     needs: ci
+    # after CI passed, or was not run (a job after a skipped one is skipped unless it says so)
+    if: ${{ !cancelled() && (needs.ci.result == 'success' || needs.ci.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           cache: false # a release uses no cache, so nothing cached can change what it builds
       - name: Check the tag
@@ -71,6 +75,7 @@ jobs:
 
   publish:
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

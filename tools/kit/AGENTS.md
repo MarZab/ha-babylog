@@ -155,7 +155,7 @@ More: https://marzab.github.io/ha-integration-kit/backend/actions/
 
 ## A database
 
-- `_kit/database.py` (`DatabaseAccess`: executor, one write at a time), `sqlite.py`
+- `_kit/database.py` (`DatabaseAccess`: executor, one call at a time), `sqlite.py`
   (`open_database`: versions, upgrades), `rows.py` (tables as Python), `backup.py` (writes wait during a backup).
 - The file is `hass.config.path(DOMAIN, "<name>.db")`, also listed in `kept` of `remove.py`.
 - A new component has `database.py` (one example table, the store, `database_path`), `backup.py`,
@@ -164,7 +164,8 @@ More: https://marzab.github.io/ha-integration-kit/backend/actions/
   `async_pre_backup, async_post_backup = hold_writes_during_backup(DOMAIN, lambda e:
   e.runtime_data.access)`.
 - Every database call goes through `DatabaseAccess.run` (reads) or `.write`, never in the event
-  loop.
+  loop. Never use the connection around it, such as with `hass.async_add_executor_job`: two threads
+  on one connection get each other's rows. Slow work beside the database does not go into `run`.
 - The connection is autocommit: a write of several statements runs `BEGIN`/`COMMIT` in one call.
   `writing()` holds the write lock across several `run` calls; it opens no transaction.
 - Bump the schema version for every change older code would misread (a changed or added column);
@@ -240,10 +241,15 @@ More: https://marzab.github.io/ha-integration-kit/backend/http/
 - The XMP crop applies only with `use_crop=True`; the EXIF orientation always.
 - `ImageError(key, **placeholders)` is a translation key: map it to a translated Home Assistant
   error, with each key it surfaces under `exceptions` in `translations/en.json`.
-- Every cache file is `<64 hex>.jpg`, MP4s too: the content type comes from the caller.
+- Every cache file is `<64 hex>.jpg`, MP4s too: the content type comes from the caller. Take the file
+  from `variant.path`, not from the folder and key; it can be `None`, or evicted before it is opened.
 - Keep the cache under `.cache/<domain>/`: backups skip it and removing the integration clears it.
 - A budget below the working set makes a repeating scan all misses; a budget of 0 turns it off.
 - Bump imaging's `VERSION` when `render()` output changes; video's variants in the cache stay.
+- Public for an editor of JPEG metadata: `jpeg_segments`, `is_exif`, `is_xmp`,
+  `STANDALONE_MARKERS`, `crs_prefix`, `valid_orientation` and `picture_unreadable`. A `_kit` name
+  that starts with an underscore can change in any release.
+- `crs_prefix` returns the prefix as the packet has it: a pattern needs `re.escape` around it.
 - HEIC: add `pillow-heif` to the manifest (pinned in the `test` group) and call
   `pillow_heif.register_heif_opener()` once at setup, or a HEIC is `picture_unreadable`.
 
@@ -265,6 +271,11 @@ More: https://marzab.github.io/ha-integration-kit/backend/imaging/
   `transcode`.
 - `motion` takes exactly one of `fps` (a loop) or `count` (a filmstrip). A `Motion` is a frame
   sequence, never a container (GIF, MJPEG).
+- In `count` mode over a window longer than 30 s, frames 2 s or more apart are each a seek of
+  their own; all of them share the 600 s. A seek decodes from the keyframe before it.
+- When an MP4 or MOV says its keyframes are more than two frame distances apart on average, one run
+  decodes the whole window instead. A long clip in another container with few keyframes is slow,
+  and can reach the 600 s.
 - `poster`, `transcode` and `motion` raise only `VideoError`: each `video_*` key in the module
   docstring goes under `exceptions` in `translations/en.json`.
 - Bump `VIDEO_VERSION` when a video output changes; imaging's variants in the cache stay.
@@ -392,8 +403,9 @@ More: https://marzab.github.io/ha-integration-kit/frontend/panel/
   `ev.detail.item`.
 - `ha-dialog` opens with `open`. On `closed` set the bound `open` back to `false`, or the dialog
   does not open again.
-- With an `ha-dialog` open, Home Assistant's toasts stay behind it: show an action's result in the
-  dialog, or close it first.
+- A message such as "Deleted", with or without Undo, is `this.showToast({ text, action, error })` on
+  a `KitPanel`, or `showToast(this, {...})` from `./kit/toast.js`. Not Home Assistant's
+  `hass-notification`: with an `ha-dialog` open its buttons do not respond.
 - The build renames every `wa-*` and kit `ha-*` element to the integration's own name
   (`<pantry-ha-button>` in `pantry`): write the plain tag names, literally.
 - `"wa-" + name` and a name right after `${...}` are not renamed. The build fails when a plain name
@@ -508,9 +520,11 @@ More: https://marzab.github.io/ha-integration-kit/testing/
 ## Releases and CI
 
 - Repository settings are in `kit.toml`: `repository` (links only), `release`, `[ci]` with
-  `checks` and `weekly`, and `[ci.github]` with `steps`. Change one, then run `mise run kit:update`.
+  `checks` and `weekly`, and `[ci.github]` with `steps` and `pull_request`. Change one, then run `mise run kit:update`.
 - `steps`: `hacs`, `codeql`, `dependabot` (security updates only), `dependency_review`,
-  `scorecard`, `windows` (the last two off by default).
+  `scorecard`, `windows` (the last two off by default). `hacs`, `codeql` and
+  `dependency_review` run on pushes to `main`, and on pull requests only when `pull_request`
+  names them.
 - `mise run release <target>` is the only way the version changes. It starts on the default
   branch, up to date with origin, and needs the `## X.Y.Z` section in `CHANGELOG.md`.
 - `release`:
@@ -519,7 +533,8 @@ More: https://marzab.github.io/ha-integration-kit/testing/
     and calls `release.yaml`;
   - `none` has no release task.
   - `github` and `github-pr` need `[ci.github]`.
-- `release.yaml` runs CI on the tag, builds `<domain>.zip` only with a frontend, and publishes
+- `release.yaml` runs CI on a tag pushed by hand (not after a merged release pull request, whose
+  checks are the gate), builds `<domain>.zip` only with a frontend, and publishes
   in a job of its own.
 - `--branch` releases a fix from another branch; it is not made the latest.
 - Extras and stamps go in `[tool.kit.release]` in `pyproject.toml`.

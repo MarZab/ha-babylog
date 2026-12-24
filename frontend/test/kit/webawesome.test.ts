@@ -1,15 +1,17 @@
 // Tests of Web Awesome in panels (from ha-integration-kit; do not edit, `mise run kit:update`
 // replaces frontend/test/kit/): the build's renames and the kit's icon element in Web Awesome.
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 import { mdiBabyBottle } from "@mdi/js";
 import "@home-assistant/webawesome/dist/components/checkbox/checkbox.js";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   IDEMPOTENT_DEFINE,
   inside,
+  integrationDomain,
   leftoverNames,
   renamer,
   webAwesomeNames,
@@ -77,6 +79,31 @@ describe("the build's renames", () => {
     );
   });
 
+  it("leaves part names in ::part() alone, also those that are element names too", () => {
+    expect(source("css`ha-button::part(wa-button):hover, ::part( base wa-dialog ) {} wa-icon {}`")).toBe(
+      "css`pantry-ha-button::part(wa-button):hover, ::part( base wa-dialog ) {} pantry-wa-icon {}`",
+    );
+  });
+
+  it("keeps the names of the parts the kit's elements export", () => {
+    const root = resolve(import.meta.dirname, "../../..");
+    const dir = resolve(root, "frontend/src/kit/ha");
+    const files = readdirSync(dir).filter((f) => f.endsWith(".ts"));
+    const build = renamer(webAwesomeNames(root).elements, "pantry-", files.map((f) => f.slice(0, -3)));
+    const parts = new Set<string>();
+    for (const f of files) {
+      const built = build.source(readFileSync(resolve(dir, f), "utf8"));
+      for (const m of built.matchAll(/exportparts="([^"]*)"/g)) {
+        for (const pair of m[1].split(",")) parts.add(pair.split(":").at(-1)!.trim());
+      }
+    }
+    expect(parts).toContain("wa-input"); // a part and an element
+    for (const part of parts) {
+      const css = `css\`.a::part(${part}) {}\``;
+      expect(build.source(css), part).toBe(css);
+    }
+  });
+
   it("renames lookups whose selector has quotes or ${...} parts", () => {
     expect(source(`el.querySelector('wa-option[value="a"]')`)).toBe(
       `el.querySelector('pantry-wa-option[value="a"]')`,
@@ -130,6 +157,37 @@ describe("the build's renames", () => {
       count++;
     }
     expect(count).toBeGreaterThan(15);
+  });
+});
+
+describe("the integration's domain", () => {
+  const component = (...domains: string[]) => {
+    const root = mkdtempSync(resolve(tmpdir(), "kit-domain-"));
+    for (const domain of domains) {
+      const dir = resolve(root, "custom_components", domain);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(resolve(dir, "manifest.json"), JSON.stringify({ domain }));
+    }
+    mkdirSync(resolve(root, "custom_components/__pycache__"), { recursive: true });
+    return root;
+  };
+
+  // mise sets DOMAIN for the tests too
+  beforeEach(() => void vi.stubEnv("DOMAIN", undefined));
+  afterEach(() => void vi.unstubAllEnvs());
+
+  it("is DOMAIN when it is set", () => {
+    vi.stubEnv("DOMAIN", "larder");
+    expect(integrationDomain(component("pantry"))).toBe("larder");
+  });
+
+  it("is the only integration in custom_components without it", () => {
+    expect(integrationDomain(component("pantry"))).toBe("pantry");
+  });
+
+  it("is asked for when there is none, or more than one", () => {
+    expect(() => integrationDomain(component())).toThrow("DOMAIN");
+    expect(() => integrationDomain(component("larder", "pantry"))).toThrow("DOMAIN");
   });
 });
 

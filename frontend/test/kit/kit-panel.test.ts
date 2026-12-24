@@ -106,6 +106,7 @@ describe("KitPanel", () => {
     };
     expect(menu.hass).toBe(el.hass);
     expect(menu.narrow).toBe(true);
+    expect(el.hasAttribute("narrow")).toBe(true); // for styles
     expect(root.querySelector(".toolbar .actions")).toBeNull();
     expect(root.querySelector(".tabs")).toBeNull();
   });

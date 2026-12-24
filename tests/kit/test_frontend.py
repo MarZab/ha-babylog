@@ -6,6 +6,7 @@ Do not edit: `mise run kit:update` replaces this folder.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 import pytest
+from pytest_homeassistant.common import MockConfigEntry
 
 from .plugin import component_domain
 
@@ -74,6 +76,50 @@ async def test_each_version_is_served_from_a_copy_kept_after_an_update(
     old = await client.get(f"/kit_test_static/{version}/chunks/lazy-1.js")
     assert old.status == 200
     assert await old.text() == "export const one = 1"
+
+
+async def test_a_delete_while_the_files_are_set_up_leaves_them(
+    hass: HomeAssistant, hass_client_no_auth: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deleted and added again at once: the served copy stays, or the panel would not load until
+    Home Assistant restarts (a version is set up once per run)."""
+    kit = _frontend_module()
+    remove = importlib.import_module(f"custom_components.{component_domain()}._kit.remove")
+    hass.config.config_dir = str(tmp_path / "config")
+    assert await async_setup_component(hass, "http", {})
+    files = tmp_path / "frontend"
+    files.mkdir()
+    (files / "kit-test-panel.js").write_text("export {}")
+    built = kit.Frontend(domain="kit_test", files=files)
+    register = hass.http.async_register_static_paths
+    deletes: list[asyncio.Task[None]] = []
+
+    async def deleted_meanwhile(paths: Any) -> None:
+        entry = MockConfigEntry(domain="kit_test")
+        deletes.append(hass.async_create_task(remove.async_remove_data(hass, entry)))
+        await asyncio.wait(deletes, timeout=0.5)
+        await register(paths)
+
+    monkeypatch.setattr(hass.http, "async_register_static_paths", deleted_meanwhile)
+    version = await kit.async_serve_frontend(hass, built, "kit-test-panel.js")
+    await asyncio.gather(*deletes)
+    client = await hass_client_no_auth()
+    served = await client.get(f"/kit_test_static/{version}/kit-test-panel.js")
+    assert served.status == 200
+
+
+async def test_a_delete_of_another_integration_does_not_hold_up_this_one(
+    hass: HomeAssistant, tmp_path: Path
+) -> None:
+    kit = _frontend_module()
+    remove = importlib.import_module(f"custom_components.{component_domain()}._kit.remove")
+    hass.config.config_dir = str(tmp_path / "config")
+    assert await async_setup_component(hass, "http", {})
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / "frontend" / "kit-test-panel.js").write_text("export {}")
+    built = kit.Frontend(domain="kit_test", files=tmp_path / "frontend")
+    async with remove.cache_lock(hass, "other"), asyncio.timeout(5):
+        await kit.async_serve_frontend(hass, built, "kit-test-panel.js")
 
 
 def test_the_last_versions_are_kept_and_older_ones_removed(tmp_path: Path) -> None:

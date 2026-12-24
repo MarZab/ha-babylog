@@ -2,12 +2,12 @@
 name: codeql
 
 # GitHub code scanning ([ci.github] steps has "codeql" in kit.toml): Python, TypeScript
-# and the workflows themselves (actions), on pushes to main, pull requests and weekly. Findings
-# are under Security > Code scanning.
+# and the workflows themselves (actions), on pushes to main and weekly
+# ([ci.github] pull_request in kit.toml has "codeql": on pull requests too). Findings are under
+# Security > Code scanning.
 on:
   push:
     branches: [main]
-  pull_request:
   schedule:
     - cron: "23 4 * * 1"
 

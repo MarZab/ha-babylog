@@ -32,6 +32,8 @@ export interface HomeAssistant {
   states: Record<string, HassEntity>;
   entities?: Record<string, HassEntityEntry>;
   user?: HassUser;
+  /** Home Assistant's own texts, by key. */
+  localize?: (key: string) => string;
   language: string;
   /** The user's profile: time_zone "server" (Home Assistant's) or "local" (the browser's). */
   locale?: {

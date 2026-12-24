@@ -12,6 +12,7 @@ Do not edit: `mise run kit:update` replaces this folder.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 import importlib
 import io
@@ -20,8 +21,10 @@ import shutil
 import struct
 import subprocess
 from types import ModuleType
+from typing import Any
 
-from PIL import Image  # Home Assistant depends on Pillow, so it is always in a component's tests
+# Home Assistant depends on Pillow, so it is always in a component's tests
+from PIL import Image, ImageStat
 import pytest
 
 from .plugin import component_domain
@@ -305,6 +308,158 @@ def test_still_image_time_is_none_for_an_unfamiliar_layout(tmp_path: Path) -> No
     assert video.still_image_time(src) is None
 
 
+_HUGE = 0xFFFFFFF0  # a count no table here holds
+
+
+def _count(count: int, rest: bytes = b"") -> bytes:
+    return struct.pack(">I", count) + rest
+
+
+@pytest.mark.parametrize(
+    ("table", "payload"),
+    [
+        (b"stts", _count(_HUGE, struct.pack(">II", 2, 300))),
+        (b"stsz", struct.pack(">II", 0, _HUGE) + struct.pack(">II", 9, 9)),
+        (b"stsz", struct.pack(">II", 9, _HUGE)),  # one size for all: no table to run out of
+        (b"stsz", struct.pack(">II", 1 << 31, 2)),  # samples larger than the file
+        (b"stsc", _count(_HUGE, struct.pack(">III", 1, 2, 1))),
+        (b"stsc", _count(2, struct.pack(">IIIIII", 1, 2, 1, 1, 2, 1))),  # chunks not ascending
+        (b"stco", _count(_HUGE, struct.pack(">I", 28))),
+        (b"stco", _count(1, struct.pack(">I", _HUGE))),  # samples past the end of the file
+        (b"co64", _count(_HUGE, struct.pack(">Q", 28))),
+        (b"co64", _count(1, struct.pack(">Q", 2**64 - 1))),
+        (b"elst", _count(_HUGE, struct.pack(">Iihh", 1200, 0, 1, 0))),
+    ],
+)
+def test_a_table_that_does_not_fit_is_unreadable(
+    tmp_path: Path, table: bytes, payload: bytes
+) -> None:
+    """A count or a size in a sample table that its box (or the file) cannot hold: no hero frame,
+    without allocating for it, and the rest of the metadata still reads."""
+    video = _video()
+    ftyp, still = _ftyp(b"qt  "), _item(1, b"\xff")
+    boxes = {
+        b"stts": _stts([(2, 300)]),
+        b"stsz": _stsz([len(still), len(still)]),
+        b"stsc": _stsc([(1, 2, 1)]),
+        b"stco": _stco([len(ftyp) + 8]),
+    }
+    edts = b""
+    if table == b"elst":
+        edts = _box(b"edts", _full(b"elst", payload))
+    elif table == b"co64":
+        boxes[b"stco"] = _full(b"co64", payload)
+    else:
+        boxes[table] = _full(table, payload)
+    meta = _meta_trak({1: _STILL_KEY}, b"".join(boxes.values()), timescale=600, edts=edts)
+    moov = _box(b"moov", _mvhd(600, 1200, 0) + _video_trak(640, 480, b"avc1") + meta)
+    src = _write(tmp_path / "bad.mov", ftyp + _box(b"mdat", still + still) + moov)
+    assert video.still_image_time(src) is None
+    assert video.inspect(src).duration == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize(
+    ("limits", "found"),
+    [
+        ({}, True),
+        ({"_MAX_SAMPLES": 6, "_MAX_SAMPLE_BYTES": 54}, True),
+        ({"_MAX_SAMPLES": 5}, False),
+        ({"_MAX_SAMPLE_BYTES": 53}, False),
+    ],
+)
+def test_the_tracks_share_one_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limits: dict[str, int], found: bool
+) -> None:
+    """Many small tracks can name the same samples: the samples and bytes read are bounded for the
+    file, not for each track. Here two tracks of three 9-byte samples; the second has the hero."""
+    video = _video()
+    for name, value in limits.items():
+        monkeypatch.setattr(video, name, value)
+    ftyp, dummy, still = _ftyp(b"qt  "), _item(99, b"\x00"), _item(1, b"\xff")
+    start = len(ftyp) + 8
+    traks = b"".join(
+        _meta_trak(
+            {1: _STILL_KEY},
+            _stts([(3, 300)])
+            + _full(b"stsz", struct.pack(">II", 9, 3))
+            + _stsc([(1, 3, 1)])
+            + _stco([offset]),
+            timescale=600,
+        )
+        for offset in (start, start + 27)
+    )
+    mdat = _box(b"mdat", dummy * 5 + still)
+    moov = _box(b"moov", _mvhd(600, 1200, 0) + _video_trak(640, 480, b"avc1") + traks)
+    src = _write(tmp_path / "tracks.mov", ftyp + mdat + moov)
+    assert video.still_image_time(src) == (pytest.approx(1.0) if found else None)
+
+
+@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.parametrize("media", ["mdhd", "stts", None])
+def test_inspect_when_the_movie_header_does_not_say_the_duration(
+    tmp_path: Path, version: int, media: str | None
+) -> None:
+    """A duration of all ones means unknown: the length is the video track's own, from its header
+    or else its sample times, and 0 when none of them says."""
+
+    def header(name: bytes, timescale: int, duration: int | None) -> bytes:
+        fields = ">QQIQ" if version else ">IIII"
+        unknown = 2 ** (64 if version else 32) - 1
+        values = struct.pack(fields, 0, 0, timescale, unknown if duration is None else duration)
+        return _box(name, bytes((version, 0, 0, 0)) + values)
+
+    times = _stts([(4, 300)] if media == "stts" else [])
+    stbl = _box(b"stbl", _stsd(_box(b"avc1", b"\x00" * 8)) + times)
+    mdhd = header(b"mdhd", 600, 1200 if media == "mdhd" else None)
+    mdia = _box(b"mdia", mdhd + _hdlr(b"vide") + _box(b"minf", stbl))
+    moov = _box(b"moov", header(b"mvhd", 600, None) + _box(b"trak", _tkhd(640, 480) + mdia))
+    src = _write(tmp_path / "unknown.mp4", _ftyp(b"mp42") + moov)
+    assert _video().inspect(src).duration == pytest.approx(2.0 if media else 0.0)
+
+
+def test_inspect_when_no_header_says_the_duration_and_the_samples_are_corrupt(
+    tmp_path: Path,
+) -> None:
+    """Unknown, not unreadable: a table of a million times in a box that holds none."""
+    unknown = 0xFFFFFFFF
+    minf = _box(b"minf", _box(b"stbl", _stsd(_box(b"avc1", b"")) + _full(b"stts", _count(1000000))))
+    mdia = _box(b"mdia", _mdhd(600, unknown) + _hdlr(b"vide") + minf)
+    trak = _box(b"trak", _tkhd(64, 48) + mdia)
+    moov = _box(b"moov", _mvhd(600, unknown, 0) + trak)
+    info = _video().inspect(_write(tmp_path / "clip.mp4", _ftyp(b"mp42") + moov))
+    assert (info.width, info.height, info.duration) == (64, 48, 0)
+
+
+def test_the_search_for_the_moov_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    video = _video()
+    monkeypatch.setattr(video, "_MAX_BOXES", 10)
+    moov = _box(b"moov", _mvhd(600, 600, 0) + _video_trak(64, 48, b"avc1"))
+    near = _write(tmp_path / "near.mp4", _ftyp(b"mp42") + _box(b"free", b"") * 8 + moov)
+    far = _write(tmp_path / "far.mp4", _ftyp(b"mp42") + _box(b"free", b"") * 9 + moov)
+    assert video.inspect(near).duration == 1
+    with pytest.raises(video.VideoError):
+        video.inspect(far)
+
+
+def test_a_run_of_equal_samples_is_read(tmp_path: Path) -> None:
+    """One size for every sample (stsz without a table), over chunks of different lengths, with
+    64-bit chunk offsets: the hero frame is the fourth sample, the first of the last chunk."""
+    video = _video()
+    ftyp, dummy, still = _ftyp(b"qt  "), _item(99, b"\x00"), _item(1, b"\xff")
+    start, size = len(ftyp) + 8, len(still)
+    offsets = [start, start + size, start + 3 * size]
+    tables = (
+        _stts([(4, 150)])
+        + _full(b"stsz", struct.pack(">II", size, 4))
+        + _stsc([(1, 1, 1), (2, 2, 1), (3, 1, 1)])
+        + _full(b"co64", _count(3, struct.pack(">3Q", *offsets)))
+    )
+    meta = _meta_trak({1: _STILL_KEY}, tables, timescale=600)
+    moov = _box(b"moov", _mvhd(600, 1200, 0) + _video_trak(640, 480, b"avc1") + meta)
+    src = _write(tmp_path / "equal.mov", ftyp + _box(b"mdat", dummy * 3 + still) + moov)
+    assert video.still_image_time(src) == pytest.approx(450 / 600)
+
+
 # ---------------------------------------------------------------- ffmpeg: poster, transcode, motion
 
 
@@ -315,7 +470,7 @@ def _ffmpeg() -> str:
     return binary
 
 
-def _clip(path: Path, *, size: str = "320x240", seconds: int = 1, rate: int = 15) -> Path:
+def _clip(path: Path, *, size: str = "320x240", seconds: int = 1, rate: int | str = 15) -> Path:
     """A tiny real H.264/MP4 test clip (ffmpeg's lavfi testsrc), so the ffmpeg outputs run on a
     genuine decode without any committed binary."""
     subprocess.run(
@@ -389,6 +544,123 @@ def test_poster_returns_a_baseline_jpeg_at_the_requested_size(tmp_path: Path) ->
     assert _jpeg_size(first.data) == (96, 96)
     second = video.poster(cache, src, _ffmpeg(), 96, 96)
     assert (second.hit, second.key, second.data) == (True, first.key, first.data)
+
+
+@pytest.mark.parametrize("size", [(101, 75), (100, 75), (101, 76), (1, 1)])
+def test_stills_have_exactly_the_size_asked_for(tmp_path: Path, size: tuple[int, int]) -> None:
+    """Odd sizes too: ffmpeg rounds a crop of a 4:2:0 video down to even numbers by default."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    src = _clip(tmp_path / "clip.mp4")
+    poster = video.poster(cache, src, _ffmpeg(), *size)
+    assert _is_baseline_jpeg(poster.data)
+    assert _jpeg_size(poster.data) == size
+
+
+def test_motion_frames_have_exactly_the_size_asked_for(tmp_path: Path) -> None:
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    src = _clip(tmp_path / "clip.mp4")
+    run = video.motion(cache, src, _ffmpeg(), width=101, height=75, count=2)
+    assert {_jpeg_size(run.frame(i)) for i in range(run.count)} == {(101, 75)}
+
+
+def test_poster_contain_keeps_the_shape_the_video_is_shown_in(tmp_path: Path) -> None:
+    """Fitted inside the size, scaled up too, as render() does with a picture; a clip stored
+    lying down and shown upright comes out upright."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    src = _clip(tmp_path / "clip.mp4")  # 320 x 240
+    upright = tmp_path / "upright.mp4"
+    subprocess.run(
+        [
+            _ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+            "-display_rotation", "90", "-i", str(src), "-c", "copy", str(upright),
+        ],
+        check=True,
+    )  # fmt: skip
+
+    def size(source: Path, *box: int) -> tuple[int, int]:
+        return _jpeg_size(video.poster(cache, source, _ffmpeg(), *box, fit="contain").data)
+
+    assert size(src, 100, 100) == (100, 75)
+    assert size(src, 640, 640) == (640, 480)
+    assert size(upright, 100, 100) == (75, 100)
+    cover = video.poster(cache, src, _ffmpeg(), 100, 100)
+    assert _jpeg_size(cover.data) == (100, 100)  # an entry of its own
+    with pytest.raises(video.VideoError) as err:
+        video.poster(cache, src, _ffmpeg(), 100, 100, fit="stretch")
+    assert err.value.key == "video_invalid_fit"
+    assert err.value.placeholders == {"fit": "stretch", "allowed": "cover, contain"}
+
+
+def test_stills_of_pixels_that_are_not_square(tmp_path: Path) -> None:
+    """A widescreen DVD stores 720 x 576 and is shown at 16:9: contain has that shape, and cover
+    cuts from it."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    src = tmp_path / "wide.mp4"
+    subprocess.run(
+        [
+            _ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+            # the outer quarters of the width black, the middle half white
+            "-f", "lavfi", "-i", "color=black:size=720x576:rate=5:duration=1",
+            "-vf", "drawbox=x=180:w=360:h=576:color=white:t=fill,setsar=64/45",
+            "-pix_fmt", "yuv420p", str(src),
+        ],
+        check=True,
+    )  # fmt: skip
+    assert (video.inspect(src).width, video.inspect(src).height) == (1024, 576)
+    whole = video.poster(cache, src, _ffmpeg(), 1280, 1280, "contain")
+    assert _jpeg_size(whole.data) == (1280, 720)
+    # a square is 576 of the 1024 shown: 32 of black on each side of the 512 of white
+    square = video.poster(cache, src, _ffmpeg(), 576, 576)
+    assert _jpeg_size(square.data) == (576, 576)
+    row = Image.open(io.BytesIO(square.data)).convert("L").crop((0, 288, 576, 289))
+    assert abs(sum(v > 128 for v in row.tobytes()) - 512) <= 4
+
+
+def test_a_missing_or_unusable_ffmpeg_is_a_video_error(tmp_path: Path) -> None:
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    src = _write(tmp_path / "clip.mp4", b"x")
+    for binary in (tmp_path / "none" / "ffmpeg", _write(tmp_path / "ffmpeg", b"not a program")):
+        with pytest.raises(video.VideoError) as err:
+            video.poster(cache, src, str(binary), 100, 100, at=0)
+        assert err.value.key == "video_transcode_failed"
+        assert err.value.placeholders["error"].startswith("ffmpeg: ")
+        assert str(tmp_path) not in str(err.value.placeholders)
+
+
+def test_errors_name_the_file_not_its_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Users see the errors: where the files are on the host is not for them."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    (tmp_path / "my clips").mkdir()
+    src = _write(tmp_path / "my clips" / "clip.mov", b"not a video")
+
+    def error(call: Callable[[], object]) -> str:
+        with pytest.raises(video.VideoError) as err:
+            call()
+        assert err.value.placeholders["name"] == "clip.mov"
+        text: str = err.value.placeholders["error"]
+        assert text
+        assert str(tmp_path) not in text
+        return text
+
+    ffmpeg = _ffmpeg()
+    assert "clip.mov" in error(lambda: video.poster(cache, src, ffmpeg, 64, 64, at=0))
+    error(lambda: video.transcode_tier(cache, src, ffmpeg))
+    error(lambda: video.motion(cache, src, ffmpeg, width=64, height=64, count=2))
+    error(lambda: video.inspect(tmp_path / "my clips" / "gone" / "clip.mov"))
+
+    def refused(*_: object, **__: object) -> None:
+        raise PermissionError(13, "Permission denied", str(src))
+
+    monkeypatch.setattr(Path, "open", refused)
+    assert "Permission denied" in error(lambda: video.inspect(src))
 
 
 def test_poster_defaults_to_the_hero_frame_time(
@@ -529,6 +801,19 @@ def test_transcode_is_parameterized_and_keyed_by_its_settings(tmp_path: Path) ->
     assert capped.key != small.key
 
 
+def test_transcode_does_not_scale_up(tmp_path: Path) -> None:
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 22)
+    for size, edge, shown in (
+        ("320x240", 1080, (320, 240)),
+        ("240x320", 200, (150, 200)),
+    ):
+        src = _clip(tmp_path / f"{size}.mp4", size=size)
+        out = video.transcode(cache, src, _ffmpeg(), long_edge=edge, crf=30)
+        info = video.inspect(_write(tmp_path / f"{size}-{edge}.mp4", out.data))
+        assert (info.width, info.height) == shown
+
+
 def test_transcode_clamps_long_edge_and_crf_to_cost_guards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -598,6 +883,229 @@ def test_motion_count_mode_is_an_evenly_spaced_filmstrip(tmp_path: Path) -> None
     assert (other.count, other.hit) == (6, False)  # a different count: a different key
 
 
+def _brightening_clip(
+    path: Path, seconds: int, *, sound: int = 0, gop: int = 10, only: str = "1"
+) -> Path:
+    """A clip that brightens evenly from black to white, so a frame's brightness is its time. It
+    has 5 frames a second, of which ``only`` (an ffmpeg expression) keeps some, and a keyframe every
+    ``gop`` frames. With ``sound``, a silent audio track that many seconds long."""
+    audio = ["-f", "lavfi", "-t", str(sound), "-i", "anullsrc=r=8000:cl=mono"] if sound else []
+    source = f"color=black:size=64x48:rate=5:duration={seconds},format=gray"
+    source += f",geq=lum=255*T/{seconds},select='{only}'"
+    subprocess.run(
+        [
+            _ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", source, *audio, "-fps_mode", "vfr", "-g", str(gop),
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", str(path),
+        ],
+        check=True,
+    )  # fmt: skip
+    return path
+
+
+def _remux(src: Path, target: Path, *options: str, seek: float = 0) -> Path:
+    """The clip's streams as they are, in another file."""
+    args = [_ffmpeg(), "-loglevel", "error", "-ss", str(seek), "-i", str(src), "-c", "copy"]
+    subprocess.run([*args, *options, str(target)], check=True)
+    return target
+
+
+def _times(motion: Any, seconds: int) -> list[float]:
+    """When each frame of a run from a ``_brightening_clip`` was taken, by its brightness."""
+    times = []
+    for frame in motion.frames:
+        with Image.open(io.BytesIO(frame)) as im:
+            times.append(ImageStat.Stat(im.convert("L")).mean[0] / 255 * seconds)
+    return times
+
+
+@pytest.mark.parametrize("count", [8, 50])  # a frame every 10 s, and every 1.6 s
+@pytest.mark.parametrize("duration", [None, 80])
+def test_motion_count_mode_spans_a_long_clip(
+    tmp_path: Path, count: int, duration: float | None
+) -> None:
+    """A filmstrip covers the whole of a clip longer than 30 s, evenly: each frame is from the
+    middle of its part of the clip."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 22)
+    src = _brightening_clip(tmp_path / "long.mp4", 80)
+    m = video.motion(cache, src, _ffmpeg(), width=64, height=48, count=count, duration=duration)
+    assert m.count == count
+    assert m.fps == pytest.approx(count / 80, rel=0.01)
+    step = 80 / count
+    assert _times(m, 80) == pytest.approx([(i + 0.5) * step for i in range(count)], abs=1)
+    assert all(_jpeg_size(f) == (64, 48) and _is_baseline_jpeg(f) for f in m.frames)
+
+
+def test_motion_count_mode_takes_a_window_of_a_long_clip(tmp_path: Path) -> None:
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 22)
+    src = _brightening_clip(tmp_path / "long.mp4", 80)
+    m = video.motion(cache, src, _ffmpeg(), width=64, height=48, count=4, start=20, duration=40)
+    assert _times(m, 80) == pytest.approx([25, 35, 45, 55], abs=1)
+
+
+def test_motion_count_mode_ends_with_the_picture(tmp_path: Path) -> None:
+    """Sound that goes on after the last frame: the frames there are, not an error."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 22)
+    src = _brightening_clip(tmp_path / "sound.mp4", 40, sound=80)
+    m = video.motion(cache, src, _ffmpeg(), width=64, height=48, count=8)
+    assert _times(m, 40) == pytest.approx([5, 15, 25, 35], abs=1)
+
+
+@pytest.mark.parametrize(("gop", "media_start"), [(75, 15), (1000, 0)])
+def test_motion_count_mode_of_a_long_trimmed_clip(
+    tmp_path: Path, gop: int, media_start: int
+) -> None:
+    """A clip whose edit list hides its start (from the keyframe before the cut at 25 s): the
+    filmstrip covers what is shown, and with ignore_editlist the whole of it."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 22)
+    whole = _brightening_clip(tmp_path / "whole.mp4", 80, gop=gop)
+    src = _remux(whole, tmp_path / "trimmed.mp4", seek=25)
+    assert video.inspect(src).duration == pytest.approx(55, abs=1)
+    for hidden, first in ((False, 25), (True, media_start)):
+        m = video.motion(
+            cache, src, _ffmpeg(), width=64, height=48, count=5, ignore_editlist=hidden
+        )
+        step = (80 - first) / 5
+        assert _times(m, 80) == pytest.approx([first + (i + 0.5) * step for i in range(5)], abs=1)
+
+
+@pytest.mark.parametrize(
+    ("kind", "duration", "times"),
+    [
+        ("mkv", 160, [10, 30, 50, 70]),
+        ("fragmented", 160, [10, 30, 50, 70]),
+        ("all ones", None, [5, 15, 25, 35, 45, 55, 65, 75]),
+        ("all ones", 160, [10, 30, 50, 70]),
+        ("mkv", 10_000, [0]),  # a window so long that the first of the 8 is past the end
+    ],
+)
+def test_motion_count_mode_of_a_clip_that_does_not_say_its_length(
+    tmp_path: Path, kind: str, duration: float | None, times: list[float]
+) -> None:
+    """The picture ends before the window, and the file does not say so (or not where the kit reads
+    it): the frames up to there."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 22)
+    src = _brightening_clip(tmp_path / "clip.mp4", 80)
+    if kind == "mkv":
+        src = _remux(src, tmp_path / "clip.mkv")
+    elif kind == "fragmented":
+        src = _remux(src, tmp_path / "f.mp4", "-movflags", "frag_keyframe+empty_moov")
+    else:
+        data = bytearray(src.read_bytes())
+        for box, at in ((b"mvhd", 20), (b"tkhd", 24), (b"mdhd", 20)):  # from the box's type
+            i = data.index(box)
+            data[i + at : i + at + 4] = b"\xff" * 4
+        src.write_bytes(data)
+    m = video.motion(cache, src, _ffmpeg(), width=64, height=48, count=8, duration=duration)
+    assert _times(m, 80) == pytest.approx(times, abs=1)
+
+
+@pytest.mark.parametrize("count", [16, 48])  # each frame sought, and one run
+def test_motion_count_mode_shows_the_frame_on_show(tmp_path: Path, count: int) -> None:
+    """A picture held from 20 to 60 s (a variable frame rate): the held frame, not the next one."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 22)
+    src = _brightening_clip(tmp_path / "held.mp4", 80, only="lte(t,20)+gte(t,60)")
+    m = video.motion(cache, src, _ffmpeg(), width=64, height=48, count=count)
+    middles = [(i + 0.5) * 80 / count for i in range(count)]
+    assert _times(m, 80) == pytest.approx([20 if 20 < t < 60 else t for t in middles], abs=1)
+
+
+@pytest.mark.parametrize(("gop", "runs"), [(10, 8), (1000, 1)])
+def test_motion_count_mode_decodes_once_when_keyframes_are_far_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gop: int, runs: int
+) -> None:
+    """A seek decodes from the keyframe before it: with one keyframe in the clip, 8 seeks would
+    decode it four times over."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 22)
+    src = _brightening_clip(tmp_path / "clip.mp4", 80, gop=gop)
+    run, calls = video._run, 0
+
+    def counted(*args: Any, **kwargs: Any) -> bytes:
+        nonlocal calls
+        calls += 1
+        data: bytes = run(*args, **kwargs)
+        return data
+
+    monkeypatch.setattr(video, "_run", counted)
+    m = video.motion(cache, src, _ffmpeg(), width=64, height=48, count=8)
+    assert _times(m, 80) == pytest.approx([5, 15, 25, 35, 45, 55, 65, 75], abs=1)
+    assert calls == runs
+
+
+@pytest.mark.parametrize(
+    ("error", "frames"),
+    [("Nothing was written, because a stream received no packets.", 1), ("Input/output error", 0)],
+)
+def test_motion_count_mode_hides_no_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: str, frames: int
+) -> None:
+    """ffmpeg finding no frame at the second time is the end of the picture; failing otherwise is
+    an error, also with a frame there already."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    src = _write(tmp_path / "clip.mov", b"x")
+    calls = 0
+
+    def second_fails(args: list[str], *, name: str, timeout: float) -> bytes:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return b"\xff\xd8\xff\xd9"
+        raise video.VideoError("video_transcode_failed", name=name, error=error)
+
+    monkeypatch.setattr(video, "_run", second_fails)
+    if frames:
+        m = video.motion(cache, src, "ffmpeg", width=64, height=64, count=8, duration=80)
+        assert m.count == frames
+    else:
+        with pytest.raises(video.VideoError) as err:
+            video.motion(cache, src, "ffmpeg", width=64, height=64, count=8, duration=80)
+        assert err.value.placeholders["error"] == error
+
+
+def test_motion_count_mode_reads_a_long_last_frame(tmp_path: Path) -> None:
+    """A last frame shown for longer than the frames are apart (a slide show, a screen recording)
+    is in the filmstrip for as long as it is shown."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 22)
+    src = _clip(tmp_path / "slides.mp4", size="64x48", seconds=80, rate="1/20")
+    m = video.motion(cache, src, _ffmpeg(), width=64, height=48, count=16)
+    assert m.count == 16
+
+
+def test_motion_count_mode_of_a_long_clip_has_one_time_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A frame each its own ffmpeg run: together they stay within the one timeout of a run."""
+    video, variants = _video(), _variants()
+    cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
+    src = _write(tmp_path / "clip.mov", b"x")
+    now = 0.0
+    limits: list[float] = []
+
+    def slow(args: list[str], *, name: str, timeout: float) -> bytes:
+        nonlocal now
+        limits.append(timeout)
+        if timeout < 250:
+            raise video.VideoError("video_transcode_failed", name=name, error="ffmpeg timed out")
+        now += 250
+        return b"\xff\xd8\xff\xd9"
+
+    monkeypatch.setattr(video, "_run", slow)
+    monkeypatch.setattr(video.time, "monotonic", lambda: now)
+    with pytest.raises(video.VideoError) as err:
+        video.motion(cache, src, "ffmpeg", width=64, height=64, count=8, duration=80)
+    assert err.value.key == "video_transcode_failed"
+    assert limits == [600, 350, 100]
+
+
 def test_motion_requires_exactly_one_of_fps_or_count(tmp_path: Path) -> None:
     """Giving both fps and count, or neither, is a video_invalid_motion (a caller error)."""
     video, variants = _video(), _variants()
@@ -644,8 +1152,14 @@ def test_motion_samples_its_window_and_at_most_300_frames(
     video.motion(cache, src, "ffmpeg", width=64, height=64, fps=8, start=0.5, duration=0.5)
     video.motion(cache, src, "ffmpeg", width=64, height=64, fps=30, duration=30)
     video.motion(cache, src, "ffmpeg", width=64, height=64, fps=30)
+    video.motion(cache, src, "ffmpeg", width=64, height=64, fps=1, duration=80)
     window = [(a["start"], a["duration"], a["max_frames"]) for a in asked]
-    assert window == [(0.5, 0.5, 4), (0.0, 30.0, 300), (0.0, None, 300)]
+    assert window == [
+        (0.5, 0.5, 4),
+        (0.0, 30.0, 300),
+        (0.0, None, 300),
+        (0.0, 30.0, 30),  # a loop's window is at most 30 s
+    ]
     assert video._MOTION_MAX_FRAMES == 300
 
 
@@ -676,7 +1190,7 @@ def test_video_version_ages_out_only_video_variants(
     assert image.hit is False
     before = video.poster(cache, src, _ffmpeg(), 64, 64)  # a video variant at VIDEO_VERSION
 
-    monkeypatch.setattr(video, "VIDEO_VERSION", "video2")  # the video producer bumps its version
+    monkeypatch.setattr(video, "VIDEO_VERSION", "next")  # the video producer bumps its version
     after = video.poster(cache, src, _ffmpeg(), 64, 64)
     assert after.key != before.key  # the video variant moved to a new key (the old one ages out)
     assert after.hit is False

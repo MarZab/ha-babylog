@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 
 import { defineConfig } from "vitest/config";
 
-import { IDEMPOTENT_DEFINE, webAwesome } from "./tools/kit/scripts/webawesome.ts";
+import { IDEMPOTENT_DEFINE, integrationDomain, webAwesome } from "./tools/kit/scripts/webawesome.ts";
 
 const root = import.meta.dirname;
 const src = resolve(root, "frontend/src");
@@ -20,12 +20,11 @@ const entries = Object.fromEntries(
 );
 
 export default defineConfig(({ command }) => {
-  const domain = process.env.DOMAIN;
-  if (command === "build" && !domain) throw new Error("DOMAIN is not set: build through mise");
+  const domain = command === "build" ? integrationDomain(root) : undefined;
   return {
     root: resolve(root, "frontend"),
     publicDir: resolve(root, "frontend/public"),
-    plugins: [webAwesome(root, command === "build" ? domain : undefined)],
+    plugins: [webAwesome(root, domain)],
     logLevel: "warn",
     define: {
       // Lib mode leaves process.env.NODE_ENV in; npm packages that read it would fail in the
