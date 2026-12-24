@@ -260,7 +260,7 @@ async def _download_video(
             )
         except ImageError, VideoError:
             return web.json_response({"message": "The video could not be transcoded"}, status=415)
-        if await hass.async_add_executor_job(target.is_file):
+        if target and await hass.async_add_executor_job(target.is_file):
             return file_response(
                 target,
                 download=False,

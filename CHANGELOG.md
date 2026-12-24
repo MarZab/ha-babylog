@@ -2,6 +2,15 @@
 
 All notable changes to Junior Baby Log are listed here. Versions follow [Semantic Versioning](https://semver.org/); pre-releases use Home Assistant's style (`1.0.0b1`, `1.0.0rc1`). `mise run release` releases a version; its section here becomes the GitHub release text.
 
+## 0.7.3
+
+- Fixed: two reads of the database at the same time could get each other's rows, such as an empty
+  list or a missing value.
+- Fixed: the pictures of videos with an odd size came out a pixel too small, and those of some
+  widescreen videos stretched. They are made again once, on first use.
+- The picture of a video smaller than the full view is now scaled up to it.
+- Built on ha-integration-kit 2026.12.3.1 and tested on Home Assistant 2026.12.3.
+
 ## 0.7.2
 
 - **Type values in the entry sheet**: tap the amount, a start or end time, or the duration to type

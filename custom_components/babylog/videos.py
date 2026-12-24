@@ -113,42 +113,24 @@ def inspect(data: bytes, content_type: str | None) -> Inspected:
     )
 
 
-def _fit(path: Path, edge: int) -> tuple[int, int]:
-    """A width x height that fits the video's own aspect ratio inside `edge` (never upscaled), so
-    the poster (the kit fills exactly width x height, cover) crops nothing. A video whose size the
-    kit cannot read falls back to a square."""
-    try:
-        info = kv.inspect(path)
-        width, height = info.width, info.height
-    except kv.VideoError:
-        width = height = 0
-    if width <= 0 or height <= 0:
-        return edge, edge
-    scale = min(edge / max(width, height), 1.0)
-    return max(1, round(width * scale)), max(1, round(height * scale))
-
-
 def poster(cache_dir: Path, path: Path, ffmpeg: str, size: str | None) -> bytes:
     """A baseline-JPEG poster from the video, at `size="thumb"` (POSTER_THUMB long edge) or the
     full view (POSTER_FULL), aspect kept. The kit defaults the frame to the Live Photo hero-frame
     time, else the clip midpoint. Cached in the shared variant cache. Blocking: call in the
     executor. Raises _kit.video.VideoError / _kit.variants.ImageError."""
-    cache = shared_cache(cache_dir)
     edge = POSTER_THUMB if size == "thumb" else POSTER_FULL
-    width, height = _fit(path, edge)
-    return kv.poster(cache, path, ffmpeg, width, height).data
+    return kv.poster(shared_cache(cache_dir), path, ffmpeg, edge, edge, "contain").data
 
 
 def transcode(
     cache_dir: Path, path: Path, ffmpeg: str, tier: str = VIDEO_TIER
-) -> tuple[Path, bytes]:
+) -> tuple[Path | None, bytes]:
     """A browser H.264/MP4 of the video at the shared `tier` preset, stored in the shared cache;
-    returns the cached file's path (for `file_response` with Range) and its bytes (a fallback when
-    the cache is off or the entry was just evicted). Blocking: call in the executor. Raises the
-    kit's errors."""
-    cache = shared_cache(cache_dir)
-    variant = kv.transcode_tier(cache, path, ffmpeg, tier)
-    return cache.directory / f"{variant.key}.jpg", variant.data
+    returns the cached file's path (for `file_response` with Range; None when it is not stored) and
+    its bytes (for when there is no file, or it was just evicted). Blocking: call in the executor.
+    Raises the kit's errors."""
+    variant = kv.transcode_tier(shared_cache(cache_dir), path, ffmpeg, tier)
+    return variant.path, variant.data
 
 
 def video_source(photo: dict[str, Any], base: Path) -> tuple[Path, str] | None:
