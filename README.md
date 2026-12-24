@@ -318,10 +318,11 @@ restore can't run on those mounts, so `mise run e2e -- --backup` runs Home Assis
 every `ci:*` task as a job of its own: the kit's check, oldest Home Assistant and hassfest, and
 both end-to-end runs (`tools/tasks/ci/`); `mise run --jobs 1 "ci:*"` runs them here.
 
-Releases: add a `## X.Y.Z` section to `CHANGELOG.md`, then `mise run release -- X.Y.Z` (or
-`patch`, `minor`, `beta`...): it sets the version in `manifest.json` on a branch `release-X.Y.Z`
-and pushes it for a pull request. Merging the pull request tags `vX.Y.Z` and publishes the GitHub
-release with `babylog.zip` (the integration with its built panel), which HACS installs.
+Releases: versions follow Home Assistant (`2026.12.3`, then `2026.12.3.1`). A branch
+`release-<version>` holds everything for the release and ends with a commit `Release v<version>`:
+the version in `manifest.json` and its section in `CHANGELOG.md`. Merging its pull request, with a
+merge commit, tags `v<version>` and publishes the GitHub release with `babylog.zip` (the integration
+with its built panel), which HACS installs.
 
 ## License
 

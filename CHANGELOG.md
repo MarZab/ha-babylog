@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Junior Baby Log are listed here. Versions follow [Semantic Versioning](https://semver.org/); pre-releases use Home Assistant's style (`1.0.0b1`, `1.0.0rc1`). `mise run release` releases a version; its section here becomes the GitHub release text.
+All notable changes to Junior Baby Log are listed here. Since 2026.12.3 versions follow Home Assistant: a release has the version of the Home Assistant it is built and tested with, and a further number for the next one on the same Home Assistant (`2026.12.3.1`). A version's section here becomes the GitHub release text.
 
 ## 0.7.3
 
