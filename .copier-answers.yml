@@ -27,8 +27,8 @@ features:
 - imaging
 - video
 - dev
-frontend_version: '20261125.4'
-ha_version: 2026.12.0
+frontend_version: '20261125.7'
+ha_version: 2026.12.3
 integration_type: service
 iot_class: local_push
 license: MIT
