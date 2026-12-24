@@ -25,6 +25,12 @@ test = [
   "pytest-timeout",  # a hung test fails instead of blocking CI
   # What the frontend integration of that Home Assistant requires; panel and card tests load it.
   "home-assistant-frontend==20261125.4",
+  # The video feature's ffmpeg half lists the ffmpeg integration in manifest.json dependencies;
+  # its requirement is installed by Home Assistant at runtime, not in the test environment, so the
+  # entry would not set up. Pin it at the version ha_version's ffmpeg integration requires; a kit
+  # test checks it (tests/kit/test_kit.py::test_pins_match_home_assistant), and mise run kit:ha
+  # lists it after an upgrade.
+  "ha-ffmpeg==3.2.2",
   # Babylog loads cloud (pairing), backup and frontend: their requirements at that Home Assistant
   "hass-nabucasa==2.9.1",
   "gazetteer-matcher==1.1.0",
@@ -33,7 +39,6 @@ test = [
   "pymicro-vad",  # any version with wheels for the Python in use
   "pyspeex-noise",
   "PyTurboJPEG==1.8.3",
-  "ha-ffmpeg==3.2.2",
   "mutagen==1.48.1",
   "aiohasupervisor==0.11.0",  # since 2026.12 assist_pipeline imports hassio
   "pillow-heif==1.8.1",  # manifest.json requirement (HEIC; opener registered in pictures.py)
