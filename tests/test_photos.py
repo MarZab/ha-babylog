@@ -359,11 +359,12 @@ async def test_video_upload_poster_and_playback(
     assert thumb.content_type == "image/jpeg"
     poster = await thumb.read()
     assert _is_baseline_jpeg(poster)
-    assert max(Image.open(io.BytesIO(poster)).size) <= 480
+    assert Image.open(io.BytesIO(poster)).size == (480, 360)  # the video's own shape, uncropped
 
     full = await client.get(f"/api/babylog/photo/{entry['id']}?size=full")
     assert full.status == 200
     assert full.content_type == "image/jpeg"  # no companion still: the poster at the full size
+    assert Image.open(io.BytesIO(await full.read())).size == (1920, 1440)
 
     clip = await client.get(f"/api/babylog/photo/{entry['id']}?size=video")
     assert clip.status == 200, await clip.text()

@@ -111,6 +111,43 @@ def test_parse_crop_reads_adobe_xmp() -> None:
     assert imaging.parse_crop("<x:xmpmeta>no crop here</x:xmpmeta>") is None
 
 
+def test_crs_prefix_is_the_one_the_packet_declares() -> None:
+    imaging = _imaging()
+    assert imaging.crs_prefix(f'<a xmlns:my-raw="{imaging.CRS_NS}"/>') == "my-raw"
+    assert imaging.crs_prefix("<a/>") is None
+
+
+def test_jpeg_segments_split_a_file_an_editor_can_put_back(tmp_path: Path) -> None:
+    """The metadata segments and where the image data starts: an editor changes one and copies the
+    rest byte for byte."""
+    imaging = _imaging()
+    src = tmp_path / "a.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (20, 10)).save(src, "JPEG", exif=exif, xmp=b"<x:xmpmeta/>")
+    data = src.read_bytes()
+    segments, start = imaging.jpeg_segments(data)
+    assert [s[1][:6] for s in segments if imaging.is_exif(s)] == [imaging.EXIF_HEADER]
+    assert [s[1] for s in segments if imaging.is_xmp(s)] == [imaging.XMP_HEADER + b"<x:xmpmeta/>"]
+    assert not any(marker in imaging.STANDALONE_MARKERS for marker, _ in segments)
+    joined = b"".join(
+        bytes((0xFF, marker)) + (len(payload) + 2).to_bytes(2, "big") + payload
+        for marker, payload in segments
+    )
+    assert b"\xff\xd8" + joined + data[start:] == data
+    with pytest.raises(imaging.ImageError) as err:
+        imaging.jpeg_segments(b"\x89PNG")
+    assert err.value.key == "not_jpeg"
+    with pytest.raises(imaging.ImageError) as err:
+        imaging.jpeg_segments(data[:start])
+    assert err.value.key == "damaged_jpeg"
+
+
+def test_valid_orientation_is_1_for_what_is_not_one() -> None:
+    valid = _imaging().valid_orientation
+    assert [valid(v) for v in (1, 8, 0, 9, None, "6")] == [1, 8, 1, 1, 1, 1]
+
+
 def test_render_variant_renders_through_the_cache_in_one_call(tmp_path: Path) -> None:
     """render_variant() computes the key (folding imaging's VERSION) and renders for you; use_crop
     is part of the key. The cache itself is tested in test_variants.py."""

@@ -17,7 +17,8 @@ HEIC too. Without it a HEIC file is an ``ImageError("picture_unreadable")`` like
 Pillow cannot read.
 
 Only the read side of a picture's metadata is here (orientation and crop, to render faithfully).
-Writing metadata (lossless rotate and crop) is an editor an integration builds on top of this.
+Writing metadata (lossless rotate and crop) is an editor an integration builds on top of this, with
+``jpeg_segments()``, ``is_exif()``, ``is_xmp()``, ``STANDALONE_MARKERS`` and ``crs_prefix()``.
 
 Failures are ``ImageError(key, **placeholders)`` — a translation key, not a message, for the
 integration to map and translate: ``picture_unreadable`` (name, error), ``picture_too_large``
@@ -39,7 +40,7 @@ from typing import Final, Literal
 
 from PIL import Image, ImageOps
 
-from .variants import ImageError, Variant, VariantCache, _unreadable
+from .variants import ImageError, Variant, VariantCache, picture_unreadable
 
 ORIENTATION_TAG: Final = 0x0112
 EXIF_HEADER: Final = b"Exif\x00\x00"
@@ -72,7 +73,8 @@ _TRANSPOSE: Final = {
     8: Image.Transpose.ROTATE_90,
 }
 _INVERSE: Final = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 8, 7: 7, 8: 6}
-_NO_LENGTH: Final = frozenset({0x01, *range(0xD0, 0xD8)})  # TEM and RSTn carry no length
+# JPEG markers without a length and a payload: TEM and RSTn
+STANDALONE_MARKERS: Final = frozenset({0x01, *range(0xD0, 0xD8)})
 
 
 # ---------------------------------------------------------------- orientation arithmetic
@@ -115,20 +117,22 @@ def rotated(orientation: int, degrees: int) -> int:
     raise AssertionError("every turn of a valid orientation is an orientation")  # pragma: no cover
 
 
-def _valid_orientation(value: object) -> int:
+def valid_orientation(value: object) -> int:
+    """An EXIF orientation as read from a file, or 1 (as stored) when it is not one."""
     return value if isinstance(value, int) and 1 <= value <= 8 else 1
 
 
 def get_orientation(path: Path) -> int:
     with Image.open(path) as im:
-        return _valid_orientation(im.getexif().get(ORIENTATION_TAG, 1))
+        return valid_orientation(im.getexif().get(ORIENTATION_TAG, 1))
 
 
 # ---------------------------------------------------------------- JPEG segments (read)
 
 
-def _jpeg_segments(data: bytes) -> tuple[list[tuple[int, bytes]], int]:
-    """The segments before the image data, as (marker, payload), and where the rest starts."""
+def jpeg_segments(data: bytes) -> tuple[list[tuple[int, bytes]], int]:
+    """The segments before the image data, as (marker, payload), and where the rest starts.
+    ``ImageError`` ``not_jpeg`` or ``damaged_jpeg`` for a file that has none to read."""
     if data[:2] != b"\xff\xd8":
         raise ImageError("not_jpeg")
     segs: list[tuple[int, bytes]] = []
@@ -144,7 +148,7 @@ def _jpeg_segments(data: bytes) -> tuple[list[tuple[int, bytes]], int]:
         i += 1
         if marker in (0xDA, 0xD9):  # start of scan or end of image: the rest stays as it is
             return segs, i - 2
-        if marker in _NO_LENGTH:
+        if marker in STANDALONE_MARKERS:
             segs.append((marker, b""))
             continue
         if i + 2 > len(data):
@@ -155,20 +159,22 @@ def _jpeg_segments(data: bytes) -> tuple[list[tuple[int, bytes]], int]:
     raise ImageError("damaged_jpeg")
 
 
-def _is_exif(seg: tuple[int, bytes]) -> bool:
+def is_exif(seg: tuple[int, bytes]) -> bool:
     return seg[0] == 0xE1 and seg[1].startswith(EXIF_HEADER)
 
 
-def _is_xmp(seg: tuple[int, bytes]) -> bool:
+def is_xmp(seg: tuple[int, bytes]) -> bool:
     return seg[0] == 0xE1 and seg[1].startswith(XMP_HEADER)
 
 
 # ---------------------------------------------------------------- XMP crop (read)
 
 
-def _xmp_prefix(xmp: str) -> str | None:
+def crs_prefix(xmp: str) -> str | None:
+    """The namespace prefix the XMP packet declares for the crop's fields (``CRS_NS``), usually
+    ``crs``; None when it declares none."""
     m = re.search(r'xmlns:([\w.-]+)\s*=\s*["\']' + re.escape(CRS_NS) + "[\"']", xmp)
-    return re.escape(m.group(1)) if m else None
+    return m.group(1) if m else None
 
 
 def parse_crop(xmp: str | bytes | None) -> Box | None:
@@ -179,9 +185,10 @@ def parse_crop(xmp: str | bytes | None) -> Box | None:
         return None
     if isinstance(xmp, bytes):
         xmp = xmp.decode("utf-8", "replace")
-    p = _xmp_prefix(xmp)
-    if not p:
+    prefix = crs_prefix(xmp)
+    if not prefix:
         return None
+    p = re.escape(prefix)
     text = xmp
 
     def field(name: str) -> str | None:
@@ -216,11 +223,11 @@ def read_xmp(path: Path) -> str | None:
             return raw.decode("utf-8", "replace")
         return raw if isinstance(raw, str) else None
     try:
-        segs, _ = _jpeg_segments(data)
+        segs, _ = jpeg_segments(data)
     except ImageError:  # metadata longer than the head: no crop is read
         return None
     for seg in segs:
-        if _is_xmp(seg):
+        if is_xmp(seg):
             return seg[1][len(XMP_HEADER) :].decode("utf-8", "replace")
     return None
 
@@ -265,13 +272,13 @@ def prepare(
     try:
         im = Image.open(path)
     except Exception as err:  # Pillow raises several kinds for unreadable files
-        raise _unreadable(path, err) from err
+        raise picture_unreadable(path, err) from err
     try:
         return _prepare(im, path, crop, width, height, fit)
     except ImageError:
         raise
     except Exception as err:  # decoding happens here, and Pillow raises several kinds
-        raise _unreadable(path, err) from err
+        raise picture_unreadable(path, err) from err
 
 
 def _prepare(
@@ -280,7 +287,7 @@ def _prepare(
     with im:
         if im.format not in JPEG_FORMATS:  # JPEG is checked after reduced decoding
             _check_pixels(im, path)
-        orientation = _valid_orientation(im.getexif().get(ORIENTATION_TAG, 1))
+        orientation = valid_orientation(im.getexif().get(ORIENTATION_TAG, 1))
         sw, sh = im.size
         left, top, right, bottom = crop or (0.0, 0.0, 1.0, 1.0)
         cw, ch = (right - left) * sw, (bottom - top) * sh

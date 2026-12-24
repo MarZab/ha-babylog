@@ -7,8 +7,9 @@
 // Web Awesome's files and in the panel's code, to the integration's: wa-button becomes
 // pantry-wa-button in pantry. Tests keep the plain names (there is no Home Assistant there).
 //
-// Renamed: element names only, where they mean an element. Not --wa-* variables, .wa-* classes
-// or events (wa-show, and wa-select, which is also an element: events live in dist/events/).
+// Renamed: element names only, where they mean an element. Not --wa-* variables, .wa-* classes,
+// names of parts (ha-input exports a part named wa-input: ::part(wa-input) styles it) or events
+// (wa-show, and wa-select, which is also an element: events live in dist/events/).
 // In the panel's code: <wa-x and </wa-x in templates, selectors in css`` blocks (also css``
 // blocks inside them), and the strings given to querySelector(All), closest, matches,
 // createElement and customElements.get/whenDefined. Write element names literally ("wa-" + name
@@ -25,13 +26,23 @@
 // Web Awesome's with the styles and defaults Home Assistant gives them) are renamed the same
 // way in the panel's code: <ha-button> becomes pantry-ha-button. Only those: other ha-* names
 // are left alone.
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 
 import { normalizePath, type Plugin } from "vite";
 
 const PACKAGE = "@home-assistant/webawesome/dist/";
+
+/** The integration a build is for: DOMAIN (mise sets it), else the only one in
+ * custom_components, so `npx vite build` works without mise too. */
+export function integrationDomain(root: string): string {
+  if (process.env.DOMAIN) return process.env.DOMAIN;
+  const dir = resolve(root, "custom_components");
+  const found = readdirSync(dir).filter((d) => existsSync(resolve(dir, d, "manifest.json")));
+  if (found.length !== 1) throw new Error("DOMAIN is not set: build through mise, or set it");
+  return found[0];
+}
 
 /** Web Awesome's element names (without wa-) and event names, from its custom-elements.json. */
 export function webAwesomeNames(root: string): { elements: string[]; events: string[] } {
@@ -93,7 +104,8 @@ const alternatives = (names: string[]) =>
 export function renamer(elements: string[], prefix: string, ha: string[] = []) {
   const wa = alternatives(elements);
   const own = alternatives(ha);
-  const anywhere = new RegExp(`(?<![-.\\w$])(wa-(?:${wa})|ha-(?:${own}))(?![-\\w])`, "g");
+  // not in ::part(...): those are names of parts, also when an element has the same name
+  const anywhere = new RegExp(`(?<![-.\\w$]|::part\\([^)]*)(wa-(?:${wa})|ha-(?:${own}))(?![-\\w])`, "g");
   const inLibrary = new RegExp(`(?<![-.\\w$])wa-(${wa})(?![-\\w])`, "g");
   const tag = new RegExp(`(</?)(wa-(?:${wa})|ha-(?:${own}))(?![-\\w])`, "g");
   // a name at the start of a part after ${...} is not renamed: `${__KIT_WA_PREFIX__}ha-button`

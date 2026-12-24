@@ -87,6 +87,36 @@ def test_cache_stores_nothing_when_off_or_one_off(tmp_path: Path, limit: int, st
     assert not cache.directory.exists()
 
 
+def test_a_stored_variant_has_a_file(tmp_path: Path) -> None:
+    """For a response with Range: the file's path, whether made now or read."""
+    cache = _variants().VariantCache(tmp_path / "c", 1 << 20)
+    src = _file(tmp_path / "a.jpg")
+    for hit in (False, True):
+        variant = cache.get(src, 1, 1, "mp4", lambda: b"bytes")
+        assert (variant.hit, variant.path.read_bytes()) == (hit, b"bytes")
+
+
+def test_a_variant_that_is_not_stored_has_no_file(tmp_path: Path) -> None:
+    variants = _variants()
+    src = _file(tmp_path / "a.jpg")
+    off = variants.VariantCache(tmp_path / "off", 0).get(src, 1, 1, "mp4", lambda: b"bytes")
+    one_off = variants.VariantCache(tmp_path / "c", 1 << 20).get(
+        src, 1, 1, "mp4", lambda: b"bytes", store=False
+    )
+    assert (off.path, off.data) == (None, b"bytes")
+    assert (one_off.path, one_off.data) == (None, b"bytes")
+
+
+def test_a_variant_evicted_since_still_has_its_bytes(tmp_path: Path) -> None:
+    """The cache can remove a file before the caller opens it: the bytes are what is left."""
+    cache = _variants().VariantCache(tmp_path / "c", 8)
+    first = cache.get(_file(tmp_path / "a.jpg"), 1, 1, "mp4", lambda: b"bytes 1")
+    assert first.path.is_file()
+    cache.get(_file(tmp_path / "b.jpg"), 1, 1, "mp4", lambda: b"bytes 2")
+    assert not first.path.exists()
+    assert first.data == b"bytes 1"
+
+
 def test_cache_make_failure_leaves_nothing(tmp_path: Path) -> None:
     cache = _variants().VariantCache(tmp_path / "cache", 25)
     src = _file(tmp_path / "a.jpg")

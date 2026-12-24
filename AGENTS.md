@@ -30,8 +30,10 @@ keep `custom_components/babylog/quality_scale.yaml` current.
 
 ## Hard rules
 
-1. **Version**: `manifest.json` is the single source; release tags `vX.Y.Z` match it. Only
-   `mise run release` changes it.
+1. **Versions follow Home Assistant**: `2026.12.3` is the first release built and tested with Home
+   Assistant 2026.12.3, `2026.12.3.1` the next one before the move to a newer Home Assistant.
+   `manifest.json` is the single source and only a release commit changes it; tags `v<version>`
+   match it. The oldest supported Home Assistant is its own setting (`hacs.json`).
 2. **No data loss**: records are never deleted, only soft-deleted with their version history; the
    database stays in `/config/babylog/` so Home Assistant backups include it. The app's backup
    format (import and export) stays compatible with the Junior app.
@@ -42,6 +44,17 @@ keep `custom_components/babylog/quality_scale.yaml` current.
    `journal.ts` the `<junior-journal>` log, `<name>-tab.ts` each tab, loaded when first shown).
    Pure helpers and the views are tested with Vitest in `frontend/test/babylog/`. It is served
    and registered through `_kit/panel.py` (`__init__.py`).
+
+## Releases and tickets
+
+- **A release is one branch, `release-<version>`**, off `main` as GitHub has it: a commit per topic,
+  the kit update as a commit of its own, and last `Release v<version>` with the version in
+  `manifest.json` and one `## <version>` section in `CHANGELOG.md`. GitHub tags the merge because of
+  that commit's name.
+- **It is merged into `main` with a merge commit**, never fast-forwarded, squashed or rebased.
+  `main` gets nothing between releases. Pushing, merging and tagging are the user's.
+- **A closed ticket is removed** from the backlog (project `babylog`, in the homeassistant
+  repository): what still matters goes into the code, this file or the README first.
 
 ## Checks
 

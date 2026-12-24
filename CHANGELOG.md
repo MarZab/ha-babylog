@@ -1,6 +1,22 @@
 # Changelog
 
-All notable changes to Junior Baby Log are listed here. Versions follow [Semantic Versioning](https://semver.org/); pre-releases use Home Assistant's style (`1.0.0b1`, `1.0.0rc1`). `mise run release` releases a version; its section here becomes the GitHub release text.
+All notable changes to Junior Baby Log are listed here. Since 2026.12.3 versions follow Home Assistant: a release has the version of the Home Assistant it is built and tested with, and a further number for the next one on the same Home Assistant (`2026.12.3.1`). A version's section here becomes the GitHub release text.
+
+## 2026.12.3
+
+- **Undo says when it fails**: undoing a deleted entry failed without a word before. Undo also
+  restores the entry to its own baby when you have opened another one since, and works while another
+  quick log button is still saving.
+- Undo restores a deleted entry as it was: a running sleep or feed is running again, and a bottle
+  without an amount has none. Undoing a cleared diaper keeps its note.
+- Deleting a photo or video no longer offers an Undo: it never worked.
+- The Undo message is at the top on phones, where it covers neither Save nor the quick log.
+- Fixed: two reads of the database at the same time could get each other's rows, such as an empty
+  list or a missing value.
+- Fixed: the pictures of videos with an odd size came out a pixel too small, and those of some
+  widescreen videos stretched. They are made again once, on first use.
+- The picture of a video smaller than the full view is now scaled up to it.
+- Built on ha-integration-kit 2026.12.3.1 and tested on Home Assistant 2026.12.3.
 
 ## 0.7.2
 

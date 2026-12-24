@@ -1,4 +1,4 @@
-// In place of Home Assistant's data/context/index.ts (frontend 20261125.5) for the kit's copies of
+// In place of Home Assistant's data/context/index.ts (frontend 20261125.7) for the kit's copies of
 // its elements: the contexts the copied files consume, under Home Assistant's keys: on Home
 // Assistant's page its own providers answer them. From ha-integration-kit; do not edit, `mise run
 // kit:update` replaces frontend/src/kit/.

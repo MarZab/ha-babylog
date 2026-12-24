@@ -25,6 +25,7 @@ import { css, html, LitElement, nothing, type PropertyValues, type SVGTemplateRe
 
 import { addDays, addMonths, weekday } from "../kit/dates.js";
 import "../kit/ha/button.js";
+import { showToast } from "../kit/toast.js";
 import { baseStyles, C, day, errMsg, HA, hm, spinner } from "./common.js";
 import {
   addMinutes, durationText, type EntryForm, KINDS, local, minutesBetween, parseDuration, payload, uploadPhoto,
@@ -40,7 +41,6 @@ const AMOUNT_MAX = 2000;
 const TIME_STEP = 5; // minutes per drag step on a time / duration field
 const DEFAULT_AMOUNT = 120;
 const DEFAULT_DUR = 15;
-const TOAST_MS = 6000;
 const LATE_START_MS = 60 * 1000; // a stop this soon after the start: the session was started late
 
 /** A drag field that a tap turns into a typed input. */
@@ -79,6 +79,8 @@ export function median(nums: number[]): number | null {
 export const roundStep = (min: number, step = TIME_STEP): number => Math.max(0, Math.round(min / step) * step);
 
 interface Form {
+  ctx: Ctx; // the baby it was opened for, also when another one is shown since
+  entry?: Entry; // as it was before any edit, for Undo
   kind: EntryKind;
   mode: "add" | "edit";
   id?: string;
@@ -120,14 +122,7 @@ export class JuniorEntrySheet extends LitElement {
   _durations: Record<string, number[]> = {}; // recent session lengths per kind (median default)
   _photos: { src: string; busy?: boolean }[] = []; // journal-add thumbnails
   _uploading = 0;
-  _toast: { text: string; undo: () => void } | null = null;
-  _toastTimer?: ReturnType<typeof setTimeout>;
   _drag: { startY: number; start: number } | null = null; // active time/number drag
-
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
-    if (this._toastTimer) clearTimeout(this._toastTimer);
-  }
 
   get _tz(): string | undefined {
     return HA.tz ?? (this.ctx?.hass?.config?.time_zone || undefined);
@@ -154,6 +149,7 @@ export class JuniorEntrySheet extends LitElement {
     if (session && req.endNow && !end) end = this._nowLocal();
     const dur = late ? DEFAULT_DUR : end ? Math.max(0, minutesBetween(start, end) ?? 0) : DEFAULT_DUR;
     this._form = {
+      ctx: this.ctx!, entry: e,
       kind: req.kind, mode: req.mode, id: e?.id, quick: !!req.quick,
       title: req.title ?? `${req.mode === "add" ? "New" : "Edit"} ${KINDS[req.kind].label.toLowerCase()}`,
       subtitle: req.subtitle,
@@ -257,8 +253,8 @@ export class JuniorEntrySheet extends LitElement {
     this.requestUpdate();
     try {
       const data = payload(this._entryForm(f));
-      if (f.mode === "add") await this.ctx!.ws("babylog/entry/add", { kind: f.kind, ...data });
-      else await this.ctx!.ws("babylog/entry/update", { entry_id: f.id, ...data });
+      if (f.mode === "add") await f.ctx.ws("babylog/entry/add", { kind: f.kind, ...data });
+      else await f.ctx.ws("babylog/entry/update", { entry_id: f.id, ...data });
       this._changed();
       this._close();
     } catch (err) {
@@ -275,11 +271,12 @@ export class JuniorEntrySheet extends LitElement {
     f.error = null;
     this.requestUpdate();
     try {
-      await this.ctx!.ws("babylog/entry/delete", { entry_id: f.id });
-      const undo = this._undoDelete(f);
+      await f.ctx.ws("babylog/entry/delete", { entry_id: f.id });
       this._changed();
       this._close();
-      this._showToast("Entry deleted", undo);
+      // A photo's file can't be added again from here, so its delete offers no Undo.
+      const action = f.entry && f.kind !== "photo" ? { label: "Undo", run: this._undoDelete(f.ctx, f.entry) } : undefined;
+      showToast(this, { text: "Entry deleted", action });
     } catch (err) {
       f.saving = false;
       f.error = errMsg(err);
@@ -288,29 +285,18 @@ export class JuniorEntrySheet extends LitElement {
     }
   }
 
-  /** Re-add a soft-deleted entry with its fields (its id is gone, as the diaper clear's undo). */
-  _undoDelete(f: Form): () => void {
-    const form: EntryForm = { ...this._entryForm(f), mode: "add", id: undefined };
-    return () => {
-      void this.ctx!.ws("babylog/entry/add", { kind: f.kind, ...payload(form) }).then(() => this._changed());
+  /** Re-add a soft-deleted entry as it was, not as edited in the sheet (its id is gone, as the
+   * diaper clear's undo). */
+  _undoDelete(ctx: Ctx, e: Entry): () => Promise<void> {
+    const data = payload({
+      mode: "add", kind: e.kind, at: local(e.at, this._tz), end: e.end ? local(e.end, this._tz) : "", dur: "",
+      text: e.text ?? "", wet: !!e.wet, pooped: !!e.pooped, left: !!e.left_breast, right: !!e.right_breast,
+      amount: e.amount_ml == null ? "" : String(e.amount_ml), saving: false, error: null,
+    });
+    return async () => {
+      await ctx.ws("babylog/entry/add", { kind: e.kind, ...data });
+      this._changed();
     };
-  }
-
-  _showToast(text: string, undo: () => void): void {
-    if (this._toastTimer) clearTimeout(this._toastTimer);
-    this._toast = { text, undo };
-    this._toastTimer = setTimeout(() => {
-      this._toast = null;
-      this.requestUpdate();
-    }, TOAST_MS);
-    this.requestUpdate();
-  }
-  _undo(): void {
-    const t = this._toast;
-    this._toast = null;
-    if (this._toastTimer) clearTimeout(this._toastTimer);
-    this.requestUpdate();
-    t?.undo();
   }
 
   // MARK: field edits
@@ -508,10 +494,7 @@ export class JuniorEntrySheet extends LitElement {
 
   render(): TemplateResult | typeof nothing {
     const f = this._form;
-    return html`
-      ${f ? this._sheet(f) : nothing}
-      ${this._toast ? this._toastHtml(this._toast) : nothing}
-    `;
+    return f ? this._sheet(f) : nothing;
   }
 
   _sheet(f: Form): TemplateResult {
@@ -675,7 +658,7 @@ export class JuniorEntrySheet extends LitElement {
     this.requestUpdate();
     const errors: string[] = [];
     for (const file of media) {
-      const err = await uploadPhoto(this.ctx!, file, { caption: f.text.trim(), defaultAt: f.start });
+      const err = await uploadPhoto(f.ctx, file, { caption: f.text.trim(), defaultAt: f.start });
       if (err) errors.push(err);
       this._uploading -= 1;
       this.requestUpdate();
@@ -711,7 +694,7 @@ export class JuniorEntrySheet extends LitElement {
 
   _confirmHtml(f: Form): TemplateResult {
     return html`<div class="confirm">
-      <span class="ctext">Delete this entry? It can be undone.</span>
+      <span class="ctext">Delete this entry?${f.kind === "photo" ? "" : " It can be undone."}</span>
       <ha-button class="btn" appearance="outlined" @click=${() => this._set2({ _confirm: false })}>Keep</ha-button>
       <ha-button class="btn danger" variant="danger" ?loading=${f.saving} @click=${() => void this._delete()}>Delete</ha-button>
     </div>`;
@@ -742,10 +725,6 @@ export class JuniorEntrySheet extends LitElement {
       </div>
       <div class="calgrid">${names}${Array.from({ length: lead }, () => html`<span></span>`)}${cells}</div>
     </div>`;
-  }
-
-  _toastHtml(t: { text: string }): TemplateResult {
-    return html`<div class="toast"><span>${t.text}</span><button @click=${() => this._undo()}>Undo</button></div>`;
   }
 
   static styles = [
@@ -1277,32 +1256,6 @@ export class JuniorEntrySheet extends LitElement {
         background: var(--tint);
         color: #fff;
         font-weight: 600;
-      }
-      .toast {
-        position: fixed;
-        left: 50%;
-        bottom: 20px;
-        transform: translateX(-50%);
-        z-index: 10;
-        display: flex;
-        align-items: center;
-        gap: 16px;
-        background: #323232;
-        color: #fff;
-        border-radius: 10px;
-        padding: 12px 16px;
-        font-size: 14px;
-        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3);
-      }
-      .toast button {
-        border: 0;
-        background: none;
-        color: var(--c-wet, #6cc5ad);
-        font: inherit;
-        font-weight: 700;
-        cursor: pointer;
-        text-transform: uppercase;
-        font-size: 13px;
       }
       .sheet.modal {
         left: 50%;

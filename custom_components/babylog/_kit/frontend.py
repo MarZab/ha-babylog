@@ -33,7 +33,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
-from .remove import in_use
+from .remove import cache_lock, in_use
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -155,21 +155,25 @@ async def async_serve_frontend(
     needed = files.folder / module if module else files.folder
     if not await hass.async_add_executor_job(needed.is_file if module else needed.is_dir):
         raise FrontendMissing(files.domain, str(needed))
-    served = _served(hass)
-    if known := served.get(files.domain):
-        return known
-    version, folders = await hass.async_add_executor_job(_prepare, hass, files)
-    paths = [
-        StaticPathConfig(f"{files.static_url}/{name}", str(folder), cache_headers=True)
-        for name, folder in folders.items()
-    ]
-    if files.unversioned:
-        paths.append(StaticPathConfig(files.static_url, str(folders[version]), cache_headers=False))
-    await hass.http.async_register_static_paths(paths)
-    for folder in folders.values():
-        in_use(hass, folder)  # served until Home Assistant stops, even after a delete
-    served[files.domain] = version
-    return version
+    # not while a delete removes the copies, nor twice at once
+    async with cache_lock(hass, files.domain):
+        served = _served(hass)
+        if known := served.get(files.domain):
+            return known
+        version, folders = await hass.async_add_executor_job(_prepare, hass, files)
+        paths = [
+            StaticPathConfig(f"{files.static_url}/{name}", str(folder), cache_headers=True)
+            for name, folder in folders.items()
+        ]
+        if files.unversioned:
+            paths.append(
+                StaticPathConfig(files.static_url, str(folders[version]), cache_headers=False)
+            )
+        await hass.http.async_register_static_paths(paths)
+        for folder in folders.values():
+            in_use(hass, folder)  # served until Home Assistant stops, even after a delete
+        served[files.domain] = version
+        return version
 
 
 def module_url(files: Frontend, version: str, file: str | None = None) -> str:

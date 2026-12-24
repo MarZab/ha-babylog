@@ -33,6 +33,7 @@ import { language, type Loc, loc, timeZone } from "./dates.js";
 import { errorText } from "./errors.js";
 import { Subscriptions } from "./subscriptions.js";
 import { ThemeController } from "./theme-controller.js";
+import { showToast, type Toast } from "./toast.js";
 import type { HomeAssistant, PanelInfo, WsMessage } from "./types.js";
 
 /** Nothing to draw: a hook left as it is. */
@@ -44,7 +45,7 @@ export abstract class KitPanel extends LitElement {
   // Typed as PropertyDeclarations so subclasses can declare their own (Lit merges them).
   static properties: PropertyDeclarations = {
     hass: { attribute: false },
-    narrow: { type: Boolean },
+    narrow: { type: Boolean, reflect: true }, // for styles: :host([narrow])
     panel: { attribute: false },
     route: { attribute: false },
     error: { state: true },
@@ -258,5 +259,10 @@ export abstract class KitPanel extends LitElement {
   /** Shows an error above the content; null clears it. */
   showError(err: unknown): void {
     this.error = err == null ? "" : errorText(err);
+  }
+
+  /** A short message at the bottom of the screen, with an optional action such as Undo. */
+  showToast(toast: Toast): void {
+    showToast(this, { closeLabel: this.hass?.localize?.("ui.common.close"), ...toast });
   }
 }
