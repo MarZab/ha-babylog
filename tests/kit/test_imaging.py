@@ -127,7 +127,7 @@ def test_jpeg_segments_split_a_file_an_editor_can_put_back(tmp_path: Path) -> No
     Image.new("RGB", (20, 10)).save(src, "JPEG", exif=exif, xmp=b"<x:xmpmeta/>")
     data = src.read_bytes()
     segments, start = imaging.jpeg_segments(data)
-    assert [s[1][:6] for s in segments if imaging.is_exif(s)] == [imaging.EXIF_HEADER]
+    assert [marker for marker, data in segments if data.startswith(b"Exif\x00\x00")] == [0xE1]
     assert [s[1] for s in segments if imaging.is_xmp(s)] == [imaging.XMP_HEADER + b"<x:xmpmeta/>"]
     assert not any(marker in imaging.STANDALONE_MARKERS for marker, _ in segments)
     joined = b"".join(

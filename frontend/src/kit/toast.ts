@@ -7,8 +7,8 @@
 //
 // Home Assistant's own toasts are outside the panel, so an open dialog of the panel makes them
 // inert. This one is a popover, above everything on the page, and while one of the kit's
-// ha-dialogs is open it is inside the topmost one, so its button works there too. Another modal
-// element, such as a wa-drawer, says with setModalOpen(element, open) that it is one.
+// ha-dialogs or bottom sheets is open it is inside the topmost one, so its button works there too.
+// Another modal element, such as a wa-drawer, says with setModalOpen(element, open) that it is one.
 
 import { mdiClose } from "@mdi/js";
 import { css, html, LitElement, nothing } from "lit";
@@ -132,6 +132,8 @@ export class KitToast extends LitElement {
     super();
     this.addEventListener("pointerleave", () => this._start());
     this.addEventListener("focusout", () => this._start());
+    // a bottom sheet around it would follow the finger
+    this.addEventListener("touchstart", (ev) => ev.stopPropagation(), { passive: true });
   }
 
   /** Pointed at or focused. Asked when its time is up, not kept from events: a toast can come

@@ -1,7 +1,7 @@
 // Tests of the kit's KitPanel (do not edit, `mise run kit:update` replaces this folder).
 
-import { html } from "lit";
-import { afterEach, describe, expect, it } from "vitest";
+import { css, html } from "lit";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { errorText, KitPanel } from "../../src/kit/index.js";
 import { fakeHass, mount, settle } from "./fake-hass.js";
@@ -18,6 +18,16 @@ class KitTestPanel extends KitPanel {
 
   protected renderContent() {
     return html`<span id="value">${this.value ?? "…"}</span>`;
+  }
+
+  shown: string[] = [];
+
+  protected addressChanged(address: string) {
+    this.shown.push(address);
+  }
+
+  get address_() {
+    return this.address;
   }
 
   get lang_() {
@@ -82,6 +92,25 @@ class KitLayoutPanel extends KitPanel {
   }
 }
 customElements.define("kit-layout-panel", KitLayoutPanel);
+
+class KitFillPanel extends KitLayoutPanel {
+  static fill = true;
+  static styles = css`:host { color: red; }`; // none of KitPanel's
+}
+customElements.define("kit-fill-panel", KitFillPanel);
+
+class KitBottomPanel extends KitPanel {
+  static fill = true;
+
+  protected renderContent() {
+    return html`content`;
+  }
+
+  protected renderBottom() {
+    return html`<button>Add</button>`;
+  }
+}
+customElements.define("kit-bottom-panel", KitBottomPanel);
 
 const panelInfo = { component_name: "custom", url_path: "kit", title: "Kit", icon: null, config: {} };
 
@@ -219,6 +248,133 @@ describe("KitPanel", () => {
     expect(root.querySelector("#layout > #value")!.textContent).toBe("content");
     expect(root.querySelector(".toolbar")).toBeNull();
     expect(root.querySelector("main")).toBeNull();
+  });
+
+  describe("its address", () => {
+    const route = { prefix: "/kit", path: "" };
+    const moves: unknown[] = [];
+    const moved = (ev: Event) => moves.push((ev as CustomEvent).detail);
+    const where = () => window.location.pathname + window.location.search;
+
+    beforeEach(() => {
+      moves.length = 0;
+      window.addEventListener("location-changed", moved);
+      window.history.replaceState(null, "", "/kit");
+    });
+    afterEach(() => {
+      window.removeEventListener("location-changed", moved);
+      window.history.replaceState(null, "", "/");
+    });
+
+    it("changes as a new step or in place, and tells Home Assistant", async () => {
+      const el = await mount<KitTestPanel>("kit-test-panel", { hass: fakeHass(), route });
+      expect(el.address_).toBe("");
+      const steps = window.history.length;
+      el.navigate("/shelf/jams?sort=name");
+      expect([where(), el.address_]).toEqual(["/kit/shelf/jams?sort=name", "/shelf/jams?sort=name"]);
+      expect(window.history.length).toBe(steps + 1);
+      expect(window.history.state).toEqual({ from: "/kit" }); // as Home Assistant's own pages
+
+      el.navigate("shelf/spices", true);
+      expect(where()).toBe("/kit/shelf/spices");
+      expect(window.history.length).toBe(steps + 1);
+      expect(window.history.state).toEqual({ from: "/kit" });
+      el.navigate("/shelf/spices"); // there already
+      expect(moves).toEqual([{ replace: false }, { replace: true }]);
+
+      el.navigate("");
+      expect(where()).toBe("/kit");
+    });
+
+    it("hears of each address once, also when only the query changes", async () => {
+      window.history.replaceState(null, "", "/kit/day");
+      const el = await mount<KitTestPanel>("kit-test-panel", { hass: fakeHass(), route });
+      expect(el.shown).toEqual(["/day"]); // where it is opened
+      el.navigate("/day?sort=name");
+      window.history.replaceState(null, "", "/kit/week"); // as the browser's back button
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      window.dispatchEvent(new CustomEvent("location-changed")); // the same one
+      window.history.replaceState(null, "", "/energy");
+      window.dispatchEvent(new CustomEvent("location-changed")); // leaving
+      expect(el.shown).toEqual(["/day", "/day?sort=name", "/week"]);
+      el.remove();
+      window.history.replaceState(null, "", "/kit");
+      window.dispatchEvent(new CustomEvent("location-changed"));
+      expect(el.shown).toHaveLength(3);
+    });
+
+    it("goes to a name that needs encoding once, and never out of the panel", async () => {
+      const el = await mount<KitTestPanel>("kit-test-panel", { hass: fakeHass(), route });
+      const steps = window.history.length;
+      el.navigate("/shelf/češnje in slive");
+      el.navigate("/shelf/češnje in slive");
+      expect(window.history.length).toBe(steps + 1);
+      expect(decodeURIComponent(el.address_!)).toBe("/shelf/češnje in slive");
+      el.navigate("/../energy");
+      expect(moves).toHaveLength(1);
+    });
+
+    it("knows its address without a route", async () => {
+      const el = await mount<KitTestPanel>("kit-test-panel", { hass: fakeHass(), panel: panelInfo });
+      el.navigate("day");
+      expect(where()).toBe("/kit/day");
+    });
+
+    it.each(["/energy", "/kitchen", "/kit-other/day"])("leaves another page's alone: %s", async (page) => {
+      const el = await mount<KitTestPanel>("kit-test-panel", { hass: fakeHass(), route });
+      window.history.replaceState(null, "", page);
+      el.navigate("/day");
+      el.navigate("/day", true);
+      expect([where(), el.address_, moves]).toEqual([page, null, []]);
+    });
+
+    it("stays as it is once the panel is gone", async () => {
+      const el = await mount<KitTestPanel>("kit-test-panel", { hass: fakeHass(), route });
+      el.remove();
+      el.navigate("/day");
+      expect([where(), moves]).toEqual(["/kit", []]);
+    });
+  });
+
+  it("fills the screen over the space Home Assistant leaves for the notch, when it asks for it", async () => {
+    document.body.innerHTML = `<div style="padding: 47px 1px 34px 2px"></div>`;
+    const around = document.body.firstElementChild as HTMLElement;
+    const el = document.createElement("kit-fill-panel");
+    around.append(el);
+    expect(el.hasAttribute("fill")).toBe(true);
+    expect(getComputedStyle(el).display).toBe("flex");
+    expect(el.style.margin).toBe("-47px -1px -34px -2px");
+    around.style.padding = "0px 47px 21px 47px"; // the phone was turned
+    window.dispatchEvent(new Event("resize"));
+    expect(el.style.margin).toBe("0px -47px -21px");
+
+    const plain = document.createElement("kit-layout-panel");
+    around.append(plain);
+    expect(plain.hasAttribute("fill")).toBe(false);
+    expect(plain.style.margin).toBe("");
+  });
+
+  it("has a row at the bottom, when it gives one", async () => {
+    const plain = await mount("kit-layout-panel", { hass: fakeHass() });
+    expect(plain.shadowRoot!.querySelector(".bottom")).toBeNull();
+    const el = await mount("kit-bottom-panel", { hass: fakeHass() });
+    expect(el.shadowRoot!.querySelector("main.above + .bottom")!.textContent).toBe("Add");
+  });
+
+  it("keeps the page still while it is shown, when it fills the screen", async () => {
+    const page = () => getComputedStyle(document.documentElement).overscrollBehavior;
+    const before = page();
+    const plain = await mount("kit-layout-panel", { hass: fakeHass() });
+    expect(page()).toBe(before);
+    plain.remove();
+
+    const el = await mount("kit-fill-panel", { hass: fakeHass() });
+    expect(page()).toBe("none");
+    const next = await mount("kit-fill-panel", { hass: fakeHass() }); // shown before the other goes
+    el.remove();
+    expect(page()).toBe("none");
+    next.remove();
+    expect(page()).toBe(before);
   });
 
   it("fills the theme variables the page lacks", async () => {

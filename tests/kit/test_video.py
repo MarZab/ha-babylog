@@ -652,7 +652,7 @@ def test_errors_name_the_file_not_its_folder(
 
     ffmpeg = _ffmpeg()
     assert "clip.mov" in error(lambda: video.poster(cache, src, ffmpeg, 64, 64, at=0))
-    error(lambda: video.transcode_tier(cache, src, ffmpeg))
+    error(lambda: video.transcode_tier(cache, src, ffmpeg, "720p"))
     error(lambda: video.motion(cache, src, ffmpeg, width=64, height=64, count=2))
     error(lambda: video.inspect(tmp_path / "my clips" / "gone" / "clip.mov"))
 
@@ -757,13 +757,18 @@ def test_poster_invalid_size_is_a_video_error(tmp_path: Path) -> None:
     assert err.value.key == "video_invalid_size"
 
 
-def test_transcode_tier_is_faststart_h264_mp4(tmp_path: Path) -> None:
-    """transcode_tier() at a shared preset produces a faststart H.264/MP4 (moov before mdat),
+@pytest.mark.parametrize(
+    ("size", "tier", "shown"),
+    [("1920x1080", "720p", (1280, 720)), ("1080x1920", "540p", (540, 960))],
+)
+def test_transcode_tier_is_faststart_h264_mp4(
+    tmp_path: Path, size: str, tier: str, shown: tuple[int, int]
+) -> None:
+    """transcode_tier() at a preset produces a faststart H.264/MP4 (moov before mdat),
     bounded to the preset's long edge (never upscaled), with even dimensions, and caches it."""
     video, variants = _video(), _variants()
     cache = variants.VariantCache(tmp_path / "cache", 1 << 22)
-    src = _clip(tmp_path / "clip.mp4", size="1920x1080", seconds=1, rate=10)
-    tier = "preview"
+    src = _clip(tmp_path / "clip.mp4", size=size, seconds=1, rate=10)
     out = video.transcode_tier(cache, src, _ffmpeg(), tier)
     assert out.hit is False
     order = _atom_order(out.data)
@@ -775,9 +780,7 @@ def test_transcode_tier_is_faststart_h264_mp4(tmp_path: Path) -> None:
     info = video.inspect(mp4)
     assert info.content_type == "video/mp4"
     assert info.codec == "avc1"  # H.264
-    assert max(info.width, info.height) == video.TIERS[tier].long_edge  # bounded to the preset
-    assert info.width % 2 == 0  # yuv420p needs even dimensions
-    assert info.height % 2 == 0
+    assert (info.width, info.height) == shown  # the standard size, portrait too
     assert video.transcode_tier(cache, src, _ffmpeg(), tier).hit is True  # cached
 
 
@@ -836,16 +839,18 @@ def test_transcode_clamps_long_edge_and_crf_to_cost_guards(
 
 
 def test_transcode_tier_presets_and_unknown_tier(tmp_path: Path) -> None:
-    """TIERS is the shared preview/full preset menu; transcode_tier with a name not in it is a
-    video_invalid_tier, never an arbitrary transcode."""
+    """TIERS are the standard sizes; transcode_tier with a name not in it is a video_invalid_tier,
+    never an arbitrary transcode."""
     video, variants = _video(), _variants()
-    assert set(video.TIERS) == {"preview", "full"}
-    assert video.TIERS["preview"].long_edge == 480
-    assert video.TIERS["full"].long_edge == 1080
+    assert {name: t.long_edge for name, t in video.TIERS.items()} == {
+        "540p": 960,
+        "720p": 1280,
+        "1080p": 1920,
+    }
     cache = variants.VariantCache(tmp_path / "cache", 1 << 20)
     src = _clip(tmp_path / "clip.mp4")
     with pytest.raises(video.VideoError) as err:
-        video.transcode_tier(cache, src, _ffmpeg(), "720p")
+        video.transcode_tier(cache, src, _ffmpeg(), "full")
     assert err.value.key == "video_invalid_tier"
 
 

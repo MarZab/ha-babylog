@@ -2,6 +2,10 @@
 
 All notable changes to Junior Baby Log are listed here. Since 2026.12.3 versions follow Home Assistant: a release has the version of the Home Assistant it is built and tested with, and a further number for the next one on the same Home Assistant (`2026.12.3.1`). A version's section here becomes the GitHub release text.
 
+## 2026.12.4
+
+- Built on ha-integration-kit 2026.12.4 and tested on Home Assistant 2026.12.4.
+
 ## 2026.12.3
 
 - **Undo says when it fails**: undoing a deleted entry failed without a word before. Undo also

@@ -9,7 +9,7 @@ the standard library only: no ffmpeg, no Home Assistant, no third-party dependen
 browser H.264/MP4 at a caller-chosen long edge and quality, and a run of baseline-JPEG frames
 sampled from the clip (a real-time loop, or an evenly-spaced filmstrip). Each is a generic,
 parameterized mechanism (sizes and bitrates come from the caller, clamped only to keep a value in
-a range ffmpeg and the cache can bear); ``TIERS`` are shared named presets both consumers reference
+a range ffmpeg and the cache can bear); ``TIERS`` are presets at standard sizes, used by name
 through ``transcode_tier()``. They **do** run ffmpeg, so they are given its binary (its path, from
 Home Assistant's ffmpeg integration: ``ffmpeg_binary(hass)``, which the ``video`` feature declares
 as a manifest dependency) and route every output through the shared on-disk ``VariantCache``
@@ -587,8 +587,7 @@ _TRANSCODE_TIMEOUT: Final = 600.0
 
 # Generic cost guards for the ffmpeg outputs. They are NOT policy (a consumer chooses its own
 # sizes and bitrates); they only keep a caller's number in a range ffmpeg and the cache can bear,
-# so an edge caller cannot blow up a transcode or the cache. Tiers and panel geometry live at the
-# edge that knows them.
+# so a caller cannot blow up a transcode or the cache.
 _MIN_EDGE: Final = 144  # the transcode long edge floor (below this a browser copy is pointless)
 _MAX_EDGE: Final = 2160  # ... and its ceiling (4K-ish; each transcode is expensive)
 _MIN_CRF: Final = 0  # x264's valid CRF range (0 lossless/huge .. 51 worst/tiny)
@@ -617,23 +616,21 @@ def _clamp_float(value: float, low: float, high: float) -> float:
 
 @dataclass(frozen=True)
 class Tier:
-    """A named transcode preset — a point on a small shared menu both consumers reference. It is a
-    convenience over the parameterized ``transcode``, not a limit on it (any long edge/CRF is
-    allowed); each is a full, expensive re-encode, so the menu keeps the key space small."""
+    """A named transcode preset, over the parameterized ``transcode``. Each is a full, expensive
+    re-encode, so the menu is short."""
 
     name: str
     long_edge: int  # the long edge is scaled down to at most this (never scaled up)
     crf: int  # libx264 quality (lower is better/larger)
-    maxrate: str | None  # a bitrate cap (the low-bitrate preview); None leaves CRF uncapped
+    maxrate: str | None  # a bitrate cap; None leaves CRF uncapped
 
 
-# Shared named presets (values, not single-consumer policy: both consumers use the same preview/full
-# numbers). ``preview`` is a small, low-bitrate proxy (a scrub/placeholder); ``full`` is a faithful
-# browser copy. Both come out faststart H.264/MP4 (``_mp4``). A consumer picks a preset through
-# ``transcode_tier``; a one-off size goes straight to ``transcode``.
+# The standard 16:9 sizes; the long edge is bounded, so portrait videos fit too. The bitrate caps
+# are Apple's for H.264 at that size (HLS authoring specification).
 TIERS: Final[dict[str, Tier]] = {
-    "preview": Tier("preview", 480, 30, "700k"),  # ~480p long edge, capped ~0.7 Mbit/s
-    "full": Tier("full", 1080, 23, None),  # long edge <= 1080p, CRF 23
+    "540p": Tier("540p", 960, 23, "2000k"),
+    "720p": Tier("720p", 1280, 23, "3000k"),
+    "1080p": Tier("1080p", 1920, 23, "6000k"),
 }
 
 
@@ -885,7 +882,7 @@ def transcode(
     (roughly 144..2160 px and x264's 0..51); the size, quality and cap are all in the key, so
     different settings never collide. A concurrent burst for one key runs ffmpeg once. The cache
     stores the MP4 bytes; the caller sets the ``video/mp4`` content type from the returned
-    ``Variant``. Pass a shared preset with ``transcode_tier``."""
+    ``Variant``. For a preset use ``transcode_tier``."""
     if maxrate is not None and not _MAXRATE.fullmatch(maxrate):
         # kilobits only ("700k"): the buffer size is computed from it
         raise VideoError(
@@ -909,11 +906,10 @@ def transcode(
 
 
 def transcode_tier(
-    cache: VariantCache, source: Path, ffmpeg: str, tier: str = "preview", *, store: bool = True
+    cache: VariantCache, source: Path, ffmpeg: str, tier: str, *, store: bool = True
 ) -> Variant:
-    """``transcode`` at a shared named preset (``TIERS``) — ``preview`` (~480p, low bitrate) or
-    ``full`` (long edge <= 1080p). A preset name that is not in ``TIERS`` is ``video_invalid_tier``.
-    The thin convenience both consumers use; a one-off size goes to ``transcode`` directly."""
+    """``transcode`` at a preset by its name in ``TIERS`` (``540p``, ``720p``, ``1080p``). Another
+    name is ``video_invalid_tier``; another size goes to ``transcode`` directly."""
     spec = TIERS.get(tier)
     if spec is None:
         raise VideoError("video_invalid_tier", tier=str(tier), allowed=", ".join(TIERS))

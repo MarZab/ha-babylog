@@ -16,9 +16,8 @@ that wants HEIC adds ``pillow-heif`` to its manifest and calls
 HEIC too. Without it a HEIC file is an ``ImageError("picture_unreadable")`` like any other format
 Pillow cannot read.
 
-Only the read side of a picture's metadata is here (orientation and crop, to render faithfully).
-Writing metadata (lossless rotate and crop) is an editor an integration builds on top of this, with
-``jpeg_segments()``, ``is_exif()``, ``is_xmp()``, ``STANDALONE_MARKERS`` and ``crs_prefix()``.
+Only what showing a picture needs of its metadata is here: reading its orientation and crop.
+Writing them (a lossless turn or crop) is an editor's own code.
 
 Failures are ``ImageError(key, **placeholders)`` — a translation key, not a message, for the
 integration to map and translate: ``picture_unreadable`` (name, error), ``picture_too_large``
@@ -43,7 +42,6 @@ from PIL import Image, ImageOps
 from .variants import ImageError, Variant, VariantCache, picture_unreadable
 
 ORIENTATION_TAG: Final = 0x0112
-EXIF_HEADER: Final = b"Exif\x00\x00"
 XMP_HEADER: Final = b"http://ns.adobe.com/xap/1.0/\x00"
 # MPO is JPEG with further images appended (iPhone gain maps, depth maps): read as JPEG
 JPEG_FORMATS: Final = ("JPEG", "MPO")
@@ -72,7 +70,6 @@ _TRANSPOSE: Final = {
     7: Image.Transpose.TRANSVERSE,
     8: Image.Transpose.ROTATE_90,
 }
-_INVERSE: Final = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 8, 7: 7, 8: 6}
 # JPEG markers without a length and a payload: TEM and RSTn
 STANDALONE_MARKERS: Final = frozenset({0x01, *range(0xD0, 0xD8)})
 
@@ -80,41 +77,9 @@ STANDALONE_MARKERS: Final = frozenset({0x01, *range(0xD0, 0xD8)})
 # ---------------------------------------------------------------- orientation arithmetic
 
 
-def shown_point(orientation: int, x: float, y: float) -> tuple[float, float]:
-    """Where a point of the stored image (fractions) appears in the shown, oriented image."""
-    return {
-        1: (x, y),
-        2: (1 - x, y),
-        3: (1 - x, 1 - y),
-        4: (x, 1 - y),
-        5: (y, x),
-        6: (1 - y, x),
-        7: (1 - y, 1 - x),
-        8: (y, 1 - x),
-    }[orientation]
-
-
-def stored_point(orientation: int, x: float, y: float) -> tuple[float, float]:
-    return shown_point(_INVERSE[orientation], x, y)
-
-
 def transpose(im: Image.Image, orientation: int) -> Image.Image:
     method = _TRANSPOSE.get(orientation)
     return im.transpose(method) if method is not None else im
-
-
-def rotated(orientation: int, degrees: int) -> int:
-    """The orientation that shows the picture turned ``degrees`` clockwise past ``orientation``."""
-    if degrees % 90:
-        raise ImageError("rotate_by_90")
-    probe = Image.new("L", (2, 3))
-    probe.putdata([0, 1, 2, 3, 4, 5])
-    want = transpose(probe, orientation).rotate(-(degrees % 360), expand=True)
-    for candidate in range(1, 9):
-        im = transpose(probe, candidate)
-        if im.size == want.size and im.tobytes() == want.tobytes():
-            return candidate
-    raise AssertionError("every turn of a valid orientation is an orientation")  # pragma: no cover
 
 
 def valid_orientation(value: object) -> int:
@@ -157,10 +122,6 @@ def jpeg_segments(data: bytes) -> tuple[list[tuple[int, bytes]], int]:
         segs.append((marker, data[i + 2 : i + length]))
         i += length
     raise ImageError("damaged_jpeg")
-
-
-def is_exif(seg: tuple[int, bytes]) -> bool:
-    return seg[0] == 0xE1 and seg[1].startswith(EXIF_HEADER)
 
 
 def is_xmp(seg: tuple[int, bytes]) -> bool:
