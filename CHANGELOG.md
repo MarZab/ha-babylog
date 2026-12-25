@@ -22,6 +22,8 @@ All notable changes to Junior Baby Log are listed here. Since 2026.12.3 versions
 - Closing the entry sheet asks first when a note or picked photos would be lost. If saving fails after
   you closed it, it opens again with the reason.
 - When a photo or video cannot be added, the message says why.
+- Videos play sharper: up to 960 pixels on the long edge instead of 480, so they are larger to load.
+  Each is prepared again the first time it is played.
 - Fixed: just after midnight the Day tab did not say how long ago the last feed, sleep and diaper
   were, and the quick log buttons forgot what was going on: a feed started before midnight could not
   be stopped after it.

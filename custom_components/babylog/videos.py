@@ -34,8 +34,8 @@ MAX_BYTES = 200 * 1024 * 1024
 # The long edge of a derived poster: a list thumbnail, and the still-or-poster full view.
 POSTER_THUMB = 480
 POSTER_FULL = 1920
-# ?size=video serves this transcode tier (small, low-bitrate: Live Photos are short and autoplay).
-VIDEO_TIER = "preview"
+# ?size=video serves this preset of the kit, its smallest: long edge at most 960, 2 Mbit/s.
+VIDEO_TIER = "540p"
 # ISO base-media files (videos AND HEIC/HEIF/AVIF stills) begin with an `ftyp` box; its major
 # brand (bytes 8..12) tells them apart. These are still-image brands, never a video.
 _IMAGE_FTYP_BRANDS = frozenset(
