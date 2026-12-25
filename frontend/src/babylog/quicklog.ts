@@ -1,30 +1,28 @@
-// <junior-quicklog>: the Day tab's quick-log for today — four big adaptive buttons whose label says
-// what the next tap will do, and (on phones) a strip of light stats on top.
+// What the Day tab's buttons do on today (Start / Stop, Wet, Poopy): the state they show and what a
+// tap writes. <junior-stats> (stats.ts) extends JuniorQuicklog and puts each button in its row.
 //
 //   el.ctx = ctx                 // the tab's ctx (ws, lang, hass)
 //   el.day = DayData             // today's babylog/day (its entries and `last`, for the live state)
 //
 // Buttons (all through babylog/entry/{add,update,delete}; a running session is an open entry — no end):
-// - Feed (bottle only): Start feeding opens a running bottle; Stop feeding opens the amount sheet
-//   ("How much did he eat?", the 30-day most-common amount preselected, drag ±10, the 4 most-common
-//   as quick picks). Save fills end + amount; Skip logs with no amount.
-// - Sleep: Start sleep opens a running sleep; Stop sleep ends it now.
-// - Re-tapping a running feed/sleep always stops it (end = now). Only when it was started < 2 min ago
-//   the stop sheet adds a time slider so the event ends now and starts at (now − slider).
+// - Feed (bottle only): Start opens a running bottle; Stop opens the amount sheet ("How much did he
+//   eat?", the 30-day most-common amount preselected, drag ±10, the 4 most-common as quick picks).
+// - Sleep: Start opens a running sleep; Stop ends it now.
+// - Stopping always means end = now. Only when it was started < 2 min ago does a sleep's Stop open
+//   the sheet, so a mis-tap can be adjusted or deleted.
 // - Wet / Poopy: log a fresh diaper; if one was logged in the last 10 min, the same type clears it
 //   (with a toast to undo) and the other type adds to that same change.
 //
 // After every write it fires `journal-changed` so the Day tab reloads; the button state is read back
 // from the reloaded `day`. Times are Home Assistant's local time (sent without a zone, as the journal).
 
-import { mdiBabyBottleOutline, mdiEmoticonPoopOutline, mdiTrashCanOutline, mdiWater, mdiWeatherNight } from "@mdi/js";
-import { css, html, LitElement, nothing, type PropertyValues, type SVGTemplateResult, svg, type TemplateResult } from "lit";
+import { mdiPlay, mdiStop, mdiTrashCanOutline } from "@mdi/js";
+import { css, type CSSResultGroup, html, LitElement, type TemplateResult } from "lit";
 
-import "../kit/ha/button.js";
 import { showToast } from "../kit/toast.js";
 import { local } from "./journal.js";
 import { openEntry } from "./entry-open.js";
-import { baseStyles, errMsg, HA, hm, pad } from "./common.js";
+import { baseStyles, errMsg, HA, hm, ICON, icon, type Tint } from "./common.js";
 import type { Ctx, DayData, Entry } from "./types.js";
 
 const SESSION_WINDOW_MS = 2 * 60 * 1000; // "just started": the quick stop sheet lets you adjust the start
@@ -103,20 +101,9 @@ export function toNext(targetMs: number | null, now: number): string {
   return min <= 0 ? "due" : `~${hm(min)}`;
 }
 
-/** A live duration: "0:48", "32:10", "1h 24m". */
-export function liveDur(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return h ? `${h}h ${pad(m)}m` : `${m}:${pad(s % 60)}`;
-}
-
-const icon = (path: string): SVGTemplateResult => svg`<svg viewBox="0 0 24 24"><path d=${path}/></svg>`;
-const KIND_ICON: Record<string, string> = { feed: mdiBabyBottleOutline, sleep: mdiWeatherNight, wet: mdiWater, poopy: mdiEmoticonPoopOutline };
-
 // MARK: element
 
-export class JuniorQuicklog extends LitElement {
+export abstract class JuniorQuicklog extends LitElement {
   static properties = { ctx: { attribute: false }, day: { attribute: false } };
 
   declare ctx?: Ctx;
@@ -124,32 +111,6 @@ export class JuniorQuicklog extends LitElement {
 
   _busy: string | null = null; // which button is writing ("feed" | "sleep" | "wet" | "poopy")
   _error: string | null = null;
-  _tick = 0; // bumped every second while a session is running, to redraw the live timer
-  _timer?: ReturnType<typeof setInterval>;
-
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
-    this._stopTimer();
-  }
-
-  protected updated(_changed: PropertyValues<this>): void {
-    // Run the 1 s ticker only while something is running.
-    if (this._runningFeed || this._runningSleep) this._startTimer();
-    else this._stopTimer();
-  }
-
-  _startTimer(): void {
-    this._timer ??= setInterval(() => {
-      this._tick++;
-      this.requestUpdate();
-    }, 1000);
-  }
-  _stopTimer(): void {
-    if (this._timer) {
-      clearInterval(this._timer);
-      this._timer = undefined;
-    }
-  }
 
   get _lang(): string {
     return this.ctx?.lang ?? navigator.language;
@@ -207,7 +168,7 @@ export class JuniorQuicklog extends LitElement {
     openEntry(this, {
       kind: feed.kind, mode: "edit", entry: feed, quick: true, endNow: true,
       title: bottle ? "How much did he eat?" : undefined,
-      subtitle: `${bottle ? "Bottle" : "Breast"} · started ${this._clock(feed.at)}`,
+      subtitle: `${bottle ? "Bottle" : "Breast"}, started ${this._clock(feed.at)}`,
     });
   }
 
@@ -266,238 +227,86 @@ export class JuniorQuicklog extends LitElement {
     showToast(this, { text: `Cleared ${which} diaper`, action: { label: "Undo", run: undo } });
   }
 
-  // MARK: render
+  // MARK: buttons
 
-  render(): TemplateResult | typeof nothing {
-    if (!this.ctx || !this.day) return nothing;
-    void this._tick; // read, so the ticker redraws the live timers
-    return html`
-      <div class="head"><h2>Quick log</h2></div>
-      <div class="grid">${this._feedBtn()}${this._sleepBtn()}${this._diaperBtn("wet")}${this._diaperBtn("poopy")}</div>
-      ${this._error ? html`<div class="err">${this._error}</div>` : nothing}
-    `;
-  }
-
-  _btn(
-    kind: string,
-    opts: { label: string; sub: string; variant?: "running" | "ghost"; live?: string; badge?: boolean; tag: string; onClick: () => void },
-  ): TemplateResult {
-    const cls = ["ql", kind, opts.variant ?? ""].filter(Boolean).join(" ");
-    const useIcon = opts.variant === "ghost" ? mdiTrashCanOutline : KIND_ICON[kind];
-    return html`<button class=${cls} ?disabled=${this._busy === opts.tag} @click=${opts.onClick}>
-      ${opts.live ? html`<span class="live"><span class="dot"></span>${opts.live}</span>` : nothing}
-      ${opts.badge ? html`<span class="badge">+ add</span>` : nothing}
-      <span class="ic">${icon(useIcon)}</span>
-      <span class="txt"><span class="lab">${opts.label}</span><span class="sub">${opts.sub}</span></span>
-    </button>`;
+  /** `full` says it all (the button's name for screen readers and its tooltip); `label` is what fits. */
+  _btn(tint: Tint, o: { label: string; full: string; icon: string; variant?: "running" | "ghost"; onClick: () => void }): TemplateResult {
+    return html`<button class="act ${tint} t-${tint} ${o.variant ?? ""}" aria-label=${o.full} title=${o.full} ?disabled=${this._busy === tint}
+      @click=${o.onClick}>${icon(o.icon)}<span class="lab">${o.label}</span></button>`;
   }
 
   _feedBtn(): TemplateResult {
-    const feed = this._runningFeed;
-    if (!feed) return this._btn("feed", { label: "Start feeding", sub: "logs a bottle", tag: "feed", onClick: () => this._feedTap() });
-    const live = liveDur((Date.now() - ms(feed.at)) / 1000);
-    return this._btn("feed", {
-      label: "Stop feeding", sub: feed.kind === "bottle" ? "then enter amount" : "end the feed", variant: "running", live, tag: "feed",
-      onClick: () => this._feedTap(),
-    });
+    const onClick = () => this._feedTap();
+    return this._runningFeed
+      ? this._btn("feed", { label: "Stop", full: "Stop feeding", icon: mdiStop, variant: "running", onClick })
+      : this._btn("feed", { label: "Start", full: "Start feeding", icon: mdiPlay, onClick });
   }
 
   _sleepBtn(): TemplateResult {
-    const sleep = this._runningSleep;
-    if (!sleep) return this._btn("sleep", { label: "Start sleep", sub: "nap or bedtime", tag: "sleep", onClick: () => this._sleepTap() });
-    const live = liveDur((Date.now() - ms(sleep.at)) / 1000);
-    return this._btn("sleep", { label: "Stop sleep", sub: "wake up", variant: "running", live, tag: "sleep", onClick: () => this._sleepTap() });
+    const onClick = () => this._sleepTap();
+    return this._runningSleep
+      ? this._btn("sleep", { label: "Stop", full: "Stop sleep", icon: mdiStop, variant: "running", onClick })
+      : this._btn("sleep", { label: "Start", full: "Start sleep", icon: mdiPlay, onClick });
   }
 
   _diaperBtn(which: "wet" | "poopy"): TemplateResult {
-    const cls = which === "wet" ? "wet" : "poopy";
     const recent = this._recentDiaper;
-    const action = diaperMode(recent, which);
-    const name = which === "wet" ? "wet" : "poopy";
+    const onClick = () => this._diaperTap(which);
     const when = recent ? this._clock(recent.at) : "";
-    if (action === "log")
-      return this._btn(cls, { label: which === "wet" ? "Wet diaper" : "Poopy diaper", sub: "log now", tag: which, onClick: () => this._diaperTap(which) });
-    if (action === "add")
-      return this._btn(cls, { label: `Add ${name}`, sub: `to ${when} diaper`, tag: which, onClick: () => this._diaperTap(which) });
-    return this._btn(cls, { label: `Clear ${name}`, sub: `undo ${when} diaper`, variant: "ghost", tag: which, onClick: () => this._diaperTap(which) });
+    switch (diaperMode(recent, which)) {
+      case "add":
+        return this._btn(which, { label: "Add", full: `Add ${which} to the ${when} diaper`, icon: ICON[which], onClick });
+      case "clear":
+        return this._btn(which, { label: "Clear", full: `Clear ${which} from the ${when} diaper`, icon: mdiTrashCanOutline, variant: "ghost", onClick });
+      default:
+        return this._btn(which, { label: which === "wet" ? "Wet" : "Poopy", full: which === "wet" ? "Wet diaper" : "Poopy diaper", icon: ICON[which], onClick });
+    }
   }
 
-  static styles = [
+  static styles: CSSResultGroup = [
     baseStyles,
     css`
-      :host {
-        display: block;
-        box-sizing: border-box;
-        /* Desktop: a card of its own (phones drop the chrome below). */
-        background: var(--card-background-color);
-        border: 1px solid var(--divider-color);
-        border-radius: var(--ha-card-border-radius, 12px);
-        padding: 16px;
-        color: var(--primary-text-color);
-        /* kept in step with common.ts C.* (the css tag cannot interpolate the string constants). */
-        --c-bottle: #e8895f;
-        --c-sleep: #a79ad9;
-        --c-wet: #6cc5ad;
-        --c-poopy: #c99e62;
-        --c-ok: #4a9c7e;
-        --c-under: #e8895f;
-      }
-      /* Desktop: a titled card of the four buttons, above the Journal (the stats are their own
-         element in the side column). Phones drop the chrome and lay the buttons 2-up. */
-      .head {
-        margin-bottom: 10px;
-      }
-      .grid {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 10px;
-      }
-      .ql {
-        --tint: var(--c-bottle);
-        position: relative;
+      .act {
         display: flex;
+        flex-direction: column;
         align-items: center;
-        gap: 14px;
+        justify-content: center;
+        gap: 4px;
+        min-width: 0;
+        padding: 0 2px;
         border: 2px solid transparent;
-        border-radius: 16px;
-        background: color-mix(in srgb, var(--tint) 13%, var(--card-background-color));
-        padding: 14px 16px;
-        min-height: 88px;
-        text-align: left;
-        cursor: pointer;
-        color: var(--primary-text-color);
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--tint) 20%, var(--card-background-color));
+        color: var(--tint-text);
         font: inherit;
+        font-size: var(--f2);
+        font-weight: 500;
+        cursor: pointer;
+        touch-action: manipulation;
       }
-      .ql:hover {
-        background: color-mix(in srgb, var(--tint) 18%, var(--card-background-color));
+      .act:hover {
+        background: color-mix(in srgb, var(--tint) 30%, var(--card-background-color));
       }
-      .ql[disabled] {
+      .act .icon {
+        width: 28px;
+        height: 28px;
+      }
+      .act.running {
+        background: var(--tint-text);
+        color: var(--card-background-color);
+      }
+      .act.ghost {
+        background: none;
+        border: 2px dashed color-mix(in srgb, var(--tint) 60%, var(--card-background-color));
+      }
+      .act[disabled] {
         opacity: 0.6;
         cursor: default;
       }
-      .ql.feed {
-        --tint: var(--c-bottle);
-      }
-      .ql.sleep {
-        --tint: var(--c-sleep);
-      }
-      .ql.wet {
-        --tint: var(--c-wet);
-      }
-      .ql.poopy {
-        --tint: var(--c-poopy);
-      }
-      .ql .ic {
-        width: 50px;
-        height: 50px;
-        flex: none;
-        border-radius: 50%;
-        background: var(--tint);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-      }
-      .ql .ic svg {
-        width: 28px;
-        height: 28px;
-        fill: #fff;
-      }
-      .ql .txt {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-      }
-      .ql .lab {
-        font-size: 18px;
-        font-weight: 600;
-        line-height: 1.15;
-      }
-      .ql .sub {
-        font-size: 13px;
-        color: var(--secondary-text-color);
-        margin-top: 3px;
-      }
-      .ql.running {
-        border-color: var(--tint);
-        background: color-mix(in srgb, var(--tint) 24%, var(--card-background-color));
-      }
-      .ql.running .live {
-        position: absolute;
-        top: 12px;
-        right: 14px;
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--tint);
-        font-variant-numeric: tabular-nums;
-      }
-      .ql.running .live .dot {
-        width: 9px;
-        height: 9px;
-        border-radius: 50%;
-        background: var(--tint);
-      }
-      .ql.ghost {
-        background: var(--card-background-color);
-        border-style: dashed;
-        border-color: color-mix(in srgb, var(--tint) 45%, var(--divider-color));
-      }
-      .ql.ghost .ic {
-        background: color-mix(in srgb, var(--tint) 20%, var(--card-background-color));
-      }
-      .ql.ghost .ic svg {
-        fill: var(--tint);
-      }
-      .ql .badge {
-        position: absolute;
-        top: -8px;
-        left: 40px;
-        background: var(--tint);
-        color: #fff;
-        font-size: 11px;
-        font-weight: 700;
-        padding: 2px 8px;
-        border-radius: 999px;
-        border: 2px solid var(--card-background-color);
-      }
       .err {
         color: var(--error-color, #db4437);
-        font-size: 13px;
-        margin-top: 8px;
-      }
-      /* Phones: no outer card, two columns of buttons, no title. */
-      @media (max-width: 870px) {
-        :host {
-          background: none;
-          border: 0;
-          border-radius: 0;
-          padding: 0;
-        }
-        .head {
-          display: none;
-        }
-        .grid {
-          grid-template-columns: 1fr 1fr;
-          gap: 10px;
-        }
-        .ql {
-          flex-direction: column;
-          align-items: flex-start;
-          justify-content: space-evenly;
-          gap: 9px;
-          min-height: 112px;
-        }
+        font-size: var(--f2);
       }
     `,
   ];
-}
-
-if (!customElements.get("junior-quicklog")) customElements.define("junior-quicklog", JuniorQuicklog);
-
-declare global {
-  interface HTMLElementTagNameMap {
-    "junior-quicklog": JuniorQuicklog;
-  }
 }

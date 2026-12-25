@@ -16,15 +16,16 @@
 // Lit + TypeScript on the kit's KitPanel (hass, narrow, panel and route, firstHass()); the panel
 // draws its own bar (back, the baby's name, settings) and tab strip instead of KitPanel's toolbar.
 
-import { mdiChevronLeft, mdiCog } from "@mdi/js";
+import { mdiChevronLeft, mdiChevronRight, mdiClose, mdiCog, mdiFormatSize } from "@mdi/js";
 import { css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 
 import { KitPanel } from "./kit/kit-panel.js";
 import { checkedOf } from "./kit/fields.js";
+import "./kit/ha/adaptive-dialog.js";
 import "./kit/ha/switch.js";
 import "./kit/wa-icon.js";
 import type { HomeAssistant } from "./kit/types.js";
-import { baseStyles, day, errMsg, locOf, setTimeZone, today } from "./babylog/common.js";
+import { baseStyles, day, dot, errMsg, ICON, icon, locOf, setTimeZone, sheetStyles, type Tint, today } from "./babylog/common.js";
 import type { Baby, Ctx } from "./babylog/types.js";
 
 export const TABS = [
@@ -104,22 +105,11 @@ export class JuniorPanel extends KitPanel {
   _tabEls: Partial<Record<TabId, TabElement>> = {};
   _loaded: Partial<Record<TabId, Promise<unknown>>> = {};
   _tabError: { tab: TabId; message: string } | null = null;
-  _settingsOpen = false;
+  _settingsOpen: string | null = null; // of this baby (its id), until they are out of sight
+  _settingsLeaving = false; // on their way out
   _settingsError: string | null = null;
   _ctxKey = "";
   _ctxCache: Ctx | null = null;
-
-  constructor() {
-    super();
-    // A click outside the settings closes them.
-    this.addEventListener("click", (ev) => {
-      if (!this._settingsOpen) return;
-      const path = ev.composedPath() as Element[];
-      if (path.some((el) => el.id === "settings" || el.classList?.contains("gear"))) return;
-      this._settingsOpen = false;
-      this.requestUpdate();
-    });
-  }
 
   // MARK: Home Assistant
 
@@ -131,6 +121,7 @@ export class JuniorPanel extends KitPanel {
   protected willUpdate(changed: PropertyValues<this>): void {
     if (changed.has("hass") && this.hass) {
       setTimeZone(this.hass.config?.time_zone);
+      this.toggleAttribute("dark", !!this.hass.themes?.darkMode);
       // Reload when any babylog entity changed (i.e. the app synced).
       if (changed.get("hass")) {
         const sig = this._sig();
@@ -141,6 +132,7 @@ export class JuniorPanel extends KitPanel {
         }
       }
     }
+    if (this._settingsOpen && this._settingsOpen !== this._parse().babyId) this._settingsOpen = null; // left by Back
     super.willUpdate(changed);
   }
 
@@ -193,14 +185,16 @@ export class JuniorPanel extends KitPanel {
   }
 
   async _saveSetting(key: string, value: boolean): Promise<void> {
-    const { babyId, tab } = this._parse();
+    const { baby, babyId, tab } = this._parse();
     this._settingsError = null;
     try {
       await this.ws("babylog/baby/settings", { baby_id: babyId, [key]: value });
       await this._loadBabies();
       if (tab) this._tabEls[tab]?.refresh?.();
     } catch (err) {
-      this._settingsError = errMsg(err);
+      const error = errMsg(err);
+      if (this._settingsOpen === babyId && !this._settingsLeaving) this._settingsError = error;
+      else this.showToast({ text: `${baby?.name}: the setting was not saved. ${error}`, error: true });
     }
     this.requestUpdate();
   }
@@ -298,13 +292,10 @@ export class JuniorPanel extends KitPanel {
         <div class="title">${this.heading()}</div>
         ${baby
           ? html`<ha-icon-button class="iconbtn gear" .path=${mdiCog} .label=${`${baby.name}: settings`}
-              @click=${() => {
-                this._settingsOpen = !this._settingsOpen;
-                this.requestUpdate();
-              }}></ha-icon-button>`
+              @click=${() => this._showSettings(baby.id)}></ha-icon-button>`
           : nothing}
       </div>
-      ${this._settingsOpen && baby ? this._settings(baby) : nothing}
+      ${baby && this._settingsOpen === baby.id ? this._settings(baby) : nothing}
       ${baby
         ? html`<nav class="tabs">${TABS.map((t) => {
             const path = panelPath(baby, t.id);
@@ -317,33 +308,65 @@ export class JuniorPanel extends KitPanel {
       </div>`;
   }
 
+  _showSettings(babyId: string | null): void {
+    this._settingsOpen = babyId;
+    this._settingsLeaving = false;
+    this._settingsError = null;
+    this.requestUpdate();
+  }
+
   _settings(baby: Baby): TemplateResult {
     const st = baby.settings ?? {};
-    return html`<div id="settings" class="settings">
-      <div class="shead">${baby.name}</div>
-      <label class="toggle-row">
-        <span><b>Breastfeeding</b><small>Offer breast feeds (left / right) when adding entries</small></span>
-        <ha-switch .checked=${st.breastfeeding !== false} data-setting="breastfeeding"
-          @change=${(ev: Event) => void this._saveSetting("breastfeeding", checkedOf(ev))}></ha-switch>
-      </label>
-      ${this._settingsError ? html`<div class="serr">${this._settingsError}</div>` : nothing}
-    </div>`;
+    const row = (key: string, tint: Tint, path: string, name: string, about: string) => html`<label class="toggle-row">
+      ${dot(tint, path)}<span class="what"><b>${name}</b><small>${about}</small></span>
+      <ha-switch .checked=${st[key] !== false} data-setting=${key}
+        @change=${(ev: Event) => void this._saveSetting(key, checkedOf(ev))}></ha-switch>
+    </label>`;
+    return html`<ha-adaptive-dialog id="settings" without-header .accessibleLabel=${`Settings for ${baby.name}`} open
+      @wa-hide=${() => (this._settingsLeaving = true)} @closed=${() => this._showSettings(null)}>
+      <div class="sheet">
+        <div class="shead"><h3>Settings for ${baby.name}<span class="ssub">The same on everyone's screen</span></h3>
+          <button class="x" aria-label="Close" data-dialog="close">${icon(mdiClose)}</button></div>
+        ${row("breastfeeding", "feed", ICON.feeding, "Breastfeeding", "Offer left and right when adding a feed")}
+        ${row("large_text", "sleep", mdiFormatSize, "Large text", "Bigger times, and on phones all text")}
+        ${this._settingsError ? html`<div class="serr" role="alert">${this._settingsError}</div>` : nothing}
+      </div></ha-adaptive-dialog>`;
   }
 
   _babyList(babies: Baby[]): TemplateResult {
     const lang = this._lang;
     const since = (d: string | null) =>
       d ? `Logged since ${day(d, lang, { day: "numeric", month: "long", year: "numeric" })}` : "Nothing logged yet";
-    return html`<div class="babies">${babies.map((b) => {
+    const tints: Tint[] = ["feed", "wet", "sleep", "photo"];
+    return html`<div class="babies">${babies.map((b, i) => {
       const path = panelPath(b, "day");
       return html`<a class="baby" href="${this.base}/${path}" @click=${this._link(path)}>
-        <div class="card"><div class="bname">${b.name}</div><div class="bsub">${since(b.first_day)}</div></div></a>`;
+        <div class="card"><span class="dot t-${tints[i % tints.length]}">${[...b.name.trim()][0] ?? "?"}</span>
+          <div class="what"><div class="bname">${b.name}</div><div class="bsub">${since(b.first_day)}</div></div>${icon(mdiChevronRight)}</div></a>`;
     })}</div>`;
   }
 
   static styles = [
     baseStyles,
+    sheetStyles,
     css`
+      /* The palette as text (t-<name> in common.ts), for every tab below. */
+      :host {
+        --junior-feed-text: #a94d24;
+        --junior-sleep-text: #5f50a8;
+        --junior-wet-text: #23745f;
+        --junior-poopy-text: #7c581f;
+        --junior-note-text: #6b5a10;
+        --junior-photo-text: #2b659b;
+      }
+      :host([dark]) {
+        --junior-feed-text: #f0a582;
+        --junior-sleep-text: #bdb2ea;
+        --junior-wet-text: #85d6c0;
+        --junior-poopy-text: #dcb57e;
+        --junior-note-text: #e9cf6f;
+        --junior-photo-text: #9cc6ec;
+      }
       :host {
         min-height: 100vh;
         background: var(--primary-background-color);
@@ -383,40 +406,24 @@ export class JuniorPanel extends KitPanel {
         line-height: 1;
         padding: 0 2px;
       }
-      .settings {
-        position: absolute;
-        right: 12px;
-        top: calc(var(--header-height, 56px) - 4px);
-        z-index: 10;
-        width: 300px;
-        max-width: calc(100vw - 24px);
-        box-sizing: border-box;
-        padding: 12px 14px;
-        background: var(--card-background-color);
-        color: var(--primary-text-color);
-        border: 1px solid var(--divider-color);
-        border-radius: 12px;
-        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
-      }
-      .shead {
-        font-weight: 500;
-        margin-bottom: 8px;
-      }
       .toggle-row {
         display: flex;
         align-items: center;
         gap: 12px;
         cursor: pointer;
       }
-      .toggle-row span {
-        display: flex;
-        flex-direction: column;
+      .what {
         flex: 1;
+        min-width: 0;
+      }
+      .toggle-row b {
+        display: block;
+        font-size: 16px;
+        font-weight: 400;
       }
       .toggle-row small {
         color: var(--secondary-text-color);
-        font-size: 12px;
-        margin-top: 2px;
+        font-size: 14px;
       }
       .serr {
         color: var(--error-color, #db4437);
@@ -457,15 +464,28 @@ export class JuniorPanel extends KitPanel {
       }
       .babies {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-        gap: 16px;
+        gap: 8px;
+        max-width: 640px;
+        margin: 0 auto;
       }
       .baby {
         text-decoration: none;
         color: inherit;
       }
+      .baby .card {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 14px 12px;
+      }
       .baby .card:hover {
         background: var(--secondary-background-color);
+      }
+      .baby .dot {
+        width: 52px;
+        height: 52px;
+        font-size: 22px;
+        font-weight: 500;
       }
       .bname {
         font-size: 20px;
@@ -473,8 +493,7 @@ export class JuniorPanel extends KitPanel {
       }
       .bsub {
         color: var(--secondary-text-color);
-        font-size: 13px;
-        margin-top: 4px;
+        font-size: 14px;
       }
       @media (max-width: 480px) {
         .content {

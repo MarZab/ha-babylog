@@ -7,7 +7,7 @@ import { vi } from "vitest";
 import { locOf } from "../../src/babylog/common.js";
 import type { Baby, Ctx } from "../../src/babylog/types.js";
 import type { WsMessage } from "../../src/kit/types.js";
-import { fakeHass } from "../kit/fake-hass.js";
+import { fakeHass, settle } from "../kit/fake-hass.js";
 
 type Handler = (msg: WsMessage) => unknown;
 
@@ -44,6 +44,13 @@ export const callsOf = (ctx: { calls: WsMessage[] }, type: string): Record<strin
 export const $ = <T extends Element = HTMLElement>(el: LitElement, sel: string): T | null => el.shadowRoot!.querySelector<T>(sel);
 export const $$ = <T extends Element = HTMLElement>(el: LitElement, sel: string): T[] => [...el.shadowRoot!.querySelectorAll<T>(sel)];
 
+/** Tap outside the dialog in `el`, or press Escape: Web Awesome's in Home Assistant's asks to close. */
+export async function leave(el: LitElement): Promise<void> {
+  const inside = $(el, "ha-adaptive-dialog")!.shadowRoot!.querySelector("ha-dialog, ha-bottom-sheet")!;
+  inside.shadowRoot!.querySelector<HTMLElement & { open: boolean }>("wa-dialog, wa-drawer")!.open = false;
+  await settle(el);
+}
+
 /** The text of an element, its whitespace collapsed. */
 export const text = (el: Element | null | undefined): string => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 
@@ -54,9 +61,9 @@ export function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } 
   return { promise, resolve };
 }
 
-const toastEl = (): LitElement | undefined =>
-  [...document.querySelectorAll("*")].flatMap((e) => [e, ...(e.shadowRoot?.querySelectorAll("*") ?? [])])
-    .find((e) => e.localName.endsWith("kit-toast")) as LitElement | undefined;
+/** Every element below `root`, in shadow roots too. */
+const deep = (root: ParentNode): Element[] => [...root.querySelectorAll("*")].flatMap((e) => [e, ...(e.shadowRoot ? deep(e.shadowRoot) : [])]);
+const toastEl = (): LitElement | undefined => deep(document).find((e) => e.localName.endsWith("kit-toast")) as LitElement | undefined;
 
 /** The kit's toast as shown now: its text, whether it is an error, and its button; or null. */
 export async function toast(): Promise<{ text: string; error: boolean; button: HTMLButtonElement } | null> {

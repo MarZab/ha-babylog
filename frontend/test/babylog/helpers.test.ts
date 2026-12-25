@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { hm, niceMax, setTimeZone, today } from "../../src/babylog/common.js";
 import { addMinutes, durationText, type EntryForm, local, minutesBetween, parseDuration, payload } from "../../src/babylog/journal.js";
-import { hmm, sleepParts } from "../../src/babylog/rhythm-tab.js";
+import { sleepParts } from "../../src/babylog/rhythm-tab.js";
 import { toggleMetric } from "../../src/babylog/statistics-tab.js";
 import { panelPath, parseRoute, slugify, withSlugs } from "../../src/junior-panel.js";
 
@@ -28,11 +28,6 @@ describe("formatting", () => {
     [1170, 1500],
     [2001, 2500],
   ])("niceMax(%s) is %s", (v, out) => expect(niceMax(v)).toBe(out));
-
-  it.each([
-    [0, "0:00"],
-    [1042, "17:22"],
-  ])("hmm(%s) is %s", (v, out) => expect(hmm(v)).toBe(out));
 
   it("today is Home Assistant's, not the browser's", () => {
     vi.useFakeTimers({ now: new Date("2026-12-02T23:30:00Z") });

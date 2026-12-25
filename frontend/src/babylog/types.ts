@@ -6,6 +6,7 @@ import type { HomeAssistant } from "../kit/types.js";
 
 export interface BabySettings {
   breastfeeding?: boolean;
+  large_text?: boolean;
   [key: string]: unknown;
 }
 

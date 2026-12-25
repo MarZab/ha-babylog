@@ -4,9 +4,33 @@ All notable changes to Junior Baby Log are listed here. Since 2026.12.3 versions
 
 ## 2026.12.4
 
+- **New look of the Junior panel**, still in Home Assistant's own colours, light and dark:
+  - Day: a row each for feeds, sleep and diapers, with the time since the last one, what is expected
+    next, the totals and the buttons to log it. The journal below shows all entries of the day.
+  - Rhythm: a card per week; on phones each day's strip takes the whole width. The number of feeds
+    and the legend are shown on wide screens only.
+  - Journal: tap an entry to edit or delete it. The Edit and Delete in the list are gone.
+  - **Add** (Day and Journal) asks what to add. It replaces the row of kinds and the note field.
+  - Statistics: the chosen bar's value is large above the chart, next to the average.
+  - Entry sheet: a big amount with − and + buttons, the usual amounts always visible, and an entry's
+    note shown at once.
+- **Large text**: a new setting next to Breastfeeding, on by default. It makes the Day tab's times
+  bigger, and on phones all text of the tabs and the entry sheet.
+- On phones the entry sheet and the settings close by swiping down and stay above the keyboard, so
+  you see the value you are typing. On a computer they are a dialog.
+- Photos picked in the entry sheet are added when you save, with the text as their caption.
+- Closing the entry sheet asks first when a note or picked photos would be lost. If saving fails after
+  you closed it, it opens again with the reason.
+- When a photo or video cannot be added, the message says why.
 - Fixed: just after midnight the Day tab did not say how long ago the last feed, sleep and diaper
   were, and the quick log buttons forgot what was going on: a feed started before midnight could not
   be stopped after it.
+- Fixed: a new bottle or breast feed saved right after opening could be left running.
+- Fixed: editing a bottle logged without an amount gave it one.
+- Fixed: just after switching to another baby or day, what you logged or dropped could go to the wrong
+  one.
+- Fixed: Statistics showed an average day's feeds next to the bottles of all days.
+- Fixed: Safari on an iPhone could zoom in when you typed a note.
 - Fixed: leaving the panel while it was loading could change the address of the page you went to.
 - Fixed: Junior stayed in the sidebar when the integration was disabled while its setup was failing.
 - Built on ha-integration-kit 2026.12.4 and tested on Home Assistant 2026.12.4.

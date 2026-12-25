@@ -116,30 +116,33 @@ them; with one it goes straight to that baby. Baby, tab and day are in the
 URL (`/junior/<baby>/<tab>[/<YYYY-MM-DD>]`, `<baby>` a slug of the name such as
 `leon`), so links, reloads and Back work. It updates by itself when the app syncs.
 
-- **Day**: Milk (feeds, mL), Sleep (total, night and naps) and Diapers (wet,
-  poopy) for the day, milk and sleep with their % of a usual day (the last 14
-  days); on today also the next feed and sleep. Next to them the day's
-  timeline from midnight, one row for sleep and one for feeds, with what was
-  logged and, on today, the
-  predictions until 16 hours from now (the next window pale, later predictions
-  as their likely times). Below it the day's log, as on the Journal tab, showing
-  notes and photos; "Show all entries" unfolds the feeds, sleeps and diapers.
-- **Rhythm**: every day, newest first: a 24-hour strip of sleep, feeds and
-  diapers with the day's totals; scroll down for older days, click a day to
-  open it.
+- **Day**: one row each for feeds, sleep and diapers: how long ago the last one
+  was (or how long the running one lasts), what is expected next, the day's
+  totals (sleep also as a % of a usual day, the last 14 days), and on today
+  the buttons to log it. A tap starts a feed or sleep and the next one stops
+  it; Wet and Poopy log a diaper, and within 10 minutes add to it or clear it.
+  Below them the day's timeline (sleeps as bars, feeds and diapers as dots)
+  with, on today, the predictions until 16 hours from now, pale or hollow.
+  Then the day's journal. Past days show their totals.
+- **Rhythm**: every day, newest first, a card per week: a 24-hour strip of
+  sleep, feeds and diapers with the day's totals; scroll down for older days,
+  tap a day to open it.
 - **Journal**: every entry (notes, photos, sleeps, breast feeds, bottles,
-  diapers), newest first by day, with filters. On top an add box: write a
-  note, add photos (or drop them on the list), or add a sleep, breast feed,
-  bottle or diaper with its times and details (a duration fills in the end and
-  the other way round). Every entry can be edited (times, duration, amount,
-  sides, wet / poopy, note or caption) or deleted.
+  diapers), newest first by day, with filters. Tap an entry to edit it (times,
+  duration, amount, sides, wet / poopy, note or caption) or to delete it.
 - **Statistics**: one chart per day, week or month (per day on average, or
-  totals) for milk, feeds, sleep, wet, poopy and diapers; partial periods are
-  marked.
+  totals) for milk, sleep, feeds, wet, poopy and diapers, with the chosen bar's
+  value and the average above it and everything else about it below; partial
+  periods are paler and say so.
+
+**Add**, on the Day and Journal tabs, adds a note, photos, a bottle, a breast
+feed, a sleep or a diaper with its times and details (a duration fills in the
+end and the other way round). Photos can also be dropped on the list.
 
 The ⚙ in the panel's header holds a baby's settings: **Breastfeeding** (on by
 default) offers breast feeds when adding entries; turned off, only bottles
-(breast feeds already logged stay as they are).
+(breast feeds already logged stay as they are). **Large text** (on by default)
+makes the times bigger, and on phones all text of the tabs.
 
 What you add, edit or delete in the panel reaches the app on its next sync
 (as a new version; nothing is lost; a delete is a soft delete). A sleep or

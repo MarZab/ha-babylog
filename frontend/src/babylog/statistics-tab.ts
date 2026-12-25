@@ -1,19 +1,21 @@
 // Statistics tab: one bar chart over the whole history (babylog/statistics), per day, week or
-// month.
+// month: the chosen bar's value large on top with the average, the chart, and below it everything
+// else about that day, week or month.
 //
 // Metrics are toggled with chips. They come in three units (mL, count, time), and the chart has
 // one y axis: chips of the same unit add up side by side (e.g. feeds + wet + poopy), a chip of
 // another unit switches the chart to it. Sleep is one bar stacked night + naps. Weeks and months
 // show the average per logged day by default (comparable even when a period is partial), or
-// totals. Partial periods (before the log starts, or still running) are faded and hatched. The
+// totals. Partial periods (before the log starts, or still running) are the palest. The
 // chart scrolls back through the history (older periods load near the left end); tap or hover a
 // bar for its dates and values. The choices stay while the panel is open.
 
+import { mdiChevronRight, mdiCounter } from "@mdi/js";
 import { css, html, nothing, svg, type SVGTemplateResult, type TemplateResult } from "lit";
 
 import { addDays } from "../kit/dates.js";
 import "../kit/ha/button.js";
-import { baseStyles, C, day, dayOfMonth, errMsg, hm, JuniorTab, niceMax, spinner, today } from "./common.js";
+import { baseStyles, C, day, dayOfMonth, dot, errMsg, hm, ICON, icon, JuniorTab, largeText, legend, niceMax, spinner, type Tint, today } from "./common.js";
 import type { Bucket, StatisticsData } from "./types.js";
 
 type Unit = "ml" | "count" | "time";
@@ -21,24 +23,24 @@ interface Metric {
   id: string;
   label: string;
   unit: Unit;
-  color: string;
+  icon: string;
   parts: [string, string, string][]; // [bucket key, name, colour]
 }
 
 export const METRICS: Metric[] = [
-  { id: "milk", label: "Milk", unit: "ml", color: C.bottle, parts: [["milk_ml", "Milk", C.bottle]] },
-  { id: "feeds", label: "Feeds", unit: "count", color: C.feed, parts: [["feeds", "Feeds", C.feed]] },
-  { id: "sleep", label: "Sleep", unit: "time", color: C.sleep, parts: [["night_sleep_min", "Night", C.night], ["day_sleep_min", "Naps", C.sleep]] },
-  { id: "wet", label: "Wet", unit: "count", color: C.wet, parts: [["wet", "Wet", C.wet]] },
-  { id: "poopy", label: "Poopy", unit: "count", color: C.poopy, parts: [["poopy", "Poopy", C.poopy]] },
-  { id: "diapers", label: "Diapers", unit: "count", color: C.diapers, parts: [["diapers", "Diapers", C.diapers]] },
+  { id: "milk", label: "Milk", unit: "ml", icon: ICON.bottle, parts: [["milk_ml", "Milk", C.bottle]] },
+  { id: "sleep", label: "Sleep", unit: "time", icon: ICON.sleep, parts: [["night_sleep_min", "Night", C.night], ["day_sleep_min", "Naps", C.sleep]] },
+  { id: "feeds", label: "Feeds", unit: "count", icon: mdiCounter, parts: [["feeds", "Feeds", C.bottle]] },
+  { id: "wet", label: "Wet", unit: "count", icon: ICON.wet, parts: [["wet", "Wet", C.wet]] },
+  { id: "poopy", label: "Poopy", unit: "count", icon: ICON.poopy, parts: [["poopy", "Poopy", C.poopy]] },
+  { id: "diapers", label: "Diapers", unit: "count", icon: ICON.diaper, parts: [["diapers", "Diapers", C.diapers]] },
 ];
 const BY_ID: Record<string, Metric> = Object.fromEntries(METRICS.map((m) => [m.id, m]));
 const UNIT_NAME: Record<Unit, string> = { ml: "mL", count: "count", time: "time" };
 const PERIODS: [string, string][] = [
-  ["day", "Daily"],
-  ["week", "Weekly"],
-  ["month", "Monthly"],
+  ["day", "Day"],
+  ["week", "Week"],
+  ["month", "Month"],
 ];
 
 // Remembered while the panel is open (module state outlives the tab element).
@@ -255,43 +257,74 @@ export class StatisticsTab extends JuniorTab {
     const daily = STATE.period === "day";
     const unit = this._unit;
     const all = this._all();
-    const chips = METRICS.map((m, i) => {
+    const chips = METRICS.map((m) => {
       const on = STATE.metrics.includes(m.id);
-      const sep = i && METRICS[i - 1].unit !== m.unit ? " gap" : "";
-      return html`<button class="chip${on ? " on" : ""}${m.unit !== unit ? " other" : ""}${sep}" data-v=${m.id} style="--c:${m.color}"
-        aria-pressed=${String(on)} title=${m.unit === unit ? `${m.label} (${UNIT_NAME[m.unit]})` : `Switch to ${m.label} (${UNIT_NAME[m.unit]})`}
-        @click=${() => this._metric(m.id)}><i></i>${m.label}</button>`;
+      return html`<button class="chip${on ? " on" : ""}" data-v=${m.id} aria-pressed=${String(on)}
+        title=${m.unit === unit ? `${m.label} (${UNIT_NAME[m.unit]})` : `Switch to ${m.label} (${UNIT_NAME[m.unit]})`}
+        @click=${() => this._metric(m.id)}>${icon(m.icon)}${m.label}</button>`;
     });
     const seg = (items: [string, string][], cur: string, pick: (v: string) => void) =>
-      html`<div class="seg">${items.map(([v, l]) => html`<button data-v=${v} class=${v === cur ? "on" : ""} @click=${() => pick(v)}>${l}</button>`)}</div>`;
-    const what = daily ? "Per day" : STATE.mode === "avg" ? `Average per logged day of each ${STATE.period}` : `Total per ${STATE.period}`;
-    const unitLabel = { ml: "mL", count: STATE.metrics.length > 1 ? "count" : "", time: "hours" }[unit];
+      html`<div class="seg">${items.map(([v, l]) => html`<button data-v=${v} class=${v === cur ? "on" : ""} aria-pressed=${String(v === cur)} @click=${() => pick(v)}>${l}</button>`)}</div>`;
 
     let body: TemplateResult;
-    if (this._error) body = html`<div class="empty">Couldn't load: ${this._error}</div>`;
-    else if (!this._data) body = html`<div class="empty">${spinner()}</div>`;
-    else if (!all.length) body = html`<div class="empty">Nothing logged yet.</div>`;
+    if (this._error) body = html`<div class="card empty">Couldn't load: ${this._error}</div>`;
+    else if (!this._data) body = html`<div class="card empty">${spinner()}</div>`;
+    else if (!all.length) body = html`<div class="card empty">Nothing logged yet.</div>`;
     else {
       if (!all.some((b) => b.start === this._sel)) this._sel = all[all.length - 1].start;
-      body = html`${this._chart(all)}
-        <div class="range"><span class="plabel" id="range"></span>
-          <ha-button class="btn latest" appearance="outlined" hidden @click=${() => this._latest()}>Latest ›</ha-button></div>
-        <div id="detail" class="detail">${this._detail(all.find((b) => b.start === this._sel))}</div>`;
+      const sel = all.find((b) => b.start === this._sel)!;
+      body = html`<div class="card">
+          ${this._headline(sel, all)}
+          ${this._chart(all)}
+          <div class="range"><span class="plabel" id="range"></span>
+            <ha-button class="btn latest" appearance="outlined" hidden @click=${() => this._latest()}>Latest</ha-button></div>
+        </div>
+        <div id="detail" class="card detail">${this._detail(sel)}</div>`;
     }
-
-    return html`<div class="card stats">
+    this.toggleAttribute("large-text", largeText(this.ctx));
+    return html`<div class="stats">
       <div class="bar">
         ${seg(PERIODS, STATE.period, (v) => this._period(v))}
         ${daily ? nothing : seg([["avg", "Per day"], ["total", "Total"]], STATE.mode, (v) => this._mode(v))}
       </div>
-      <div class="chips">${chips}</div>
-      <div class="head sub">
-        <div class="what">${what}${unitLabel ? ` · ${unitLabel}` : ""}</div>
-        ${this._loading ? spinner() : nothing}
-        ${this._legend(all)}
-      </div>
+      <div class="chips" role="group" aria-label="Show">${chips}</div>
       ${body}
     </div>`;
+  }
+
+  /** A bucket's value of a metric, as the chart shows it. */
+  _sum(b: Bucket, m: Metric): number | null {
+    return this._values(b, m)?.reduce((s, p) => s + p.value, 0) ?? null;
+  }
+
+  /** The average over the complete periods loaded. */
+  _average(all: Bucket[], m: Metric): number | null {
+    const full = all.filter((b) => !isPartial(b)).map((b) => this._sum(b, m)).filter((v) => v != null);
+    return full.length > 1 ? full.reduce((s, v) => s + v, 0) / full.length : null;
+  }
+
+  /** The chosen bar: its dates, its value(s) large, and the average of the one metric shown. */
+  _headline(b: Bucket, all: Bucket[]): TemplateResult {
+    const metrics = STATE.metrics.map((id) => BY_ID[id]);
+    const one = metrics.length === 1 ? metrics[0] : null;
+    const avg = one ? this._average(all, one) : null;
+    const big = (m: Metric) =>
+      this._fmt(this._sum(b, m), m.unit).split(/(?<=\d)(?=[a-zA-Z])| (?=mL)/).flatMap((part) => {
+        const [, unit, rest] = /^([a-zA-Z]*)(.*)$/.exec(part)!;
+        return html`${unit ? html`${unit === "mL" ? " " : ""}<small>${unit}</small>` : nothing}${rest}`;
+      });
+    const per = STATE.period !== "day" && STATE.mode === "avg" ? "per logged day" : "";
+    const parts = metrics.flatMap((m) => m.parts);
+    return html`<div class="headline">
+      <div>
+        <div class="dtitle">${this._range(b)}</div>
+        <div class="bigs">${metrics.map((m) => html`<div class="big" data-m=${m.id}>${big(m)}${one ? nothing : html` <small>${m.label.toLowerCase()}</small>`}</div>`)}</div>
+        <div class="dsub">${[per, this._partialNote(b)].filter(Boolean).join(". ").replace(/^p/, "P")}</div>
+      </div>
+      ${this._loading ? spinner() : nothing}
+      ${avg != null ? html`<div class="avgbox"><small>average</small><b>${this._fmt(avg, one!.unit)}</b></div>` : nothing}
+    </div>
+    ${parts.length > 1 ? legend(parts.map(([, name, color]) => [name, color])) : nothing}`;
   }
 
   protected updated(): void {
@@ -322,18 +355,10 @@ export class StatisticsTab extends JuniorTab {
     if (sc.scrollLeft < this._slot * 6 && this._data?.next) void this._older();
   }
 
-  _legend(page: Bucket[]): TemplateResult {
-    const items = STATE.metrics.flatMap((id) => BY_ID[id].parts.map(([, name, color]) => [name, color] as const));
-    const partial = page.some(isPartial);
-    return html`<div class="legend">${items.map(([n, c]) => html`<span><i style="background:${c}"></i>${n}</span>`)}${
-      partial ? html`<span><i class="hatch"></i>Partial</span>` : nothing
-    }</div>`;
-  }
-
   _chart(page: Bucket[]): TemplateResult {
     const unit = this._unit;
     const metrics = STATE.metrics.map((id) => BY_ID[id]);
-    const view = Math.max(this._width || this.clientWidth || 600, 300) - 32; // card padding
+    const view = Math.max(Math.min(this._width || this.clientWidth || 600, 900), 300) - 26; // the card (at most 900 px, see .stats) without its padding and border
     const H = view < 500 ? 220 : 260;
     const L = 44, T = 10, B = 24;
     const plotH = H - T - B;
@@ -344,19 +369,16 @@ export class StatisticsTab extends JuniorTab {
     const rows = page.map((b) => metrics.map((m) => this._values(b, m)));
     const totals = rows.flatMap((r) => r.map((parts) => (parts ? parts.reduce((s, p) => s + p.value, 0) : 0)));
     let max = Math.max(...totals, 0);
-    // Average over the complete periods loaded (one metric only).
-    let avg: number | null = null;
-    if (metrics.length === 1) {
-      const full = rows.filter((r, i) => r[0] && !isPartial(page[i])).map((r) => r[0]!.reduce((s, p) => s + p.value, 0));
-      if (full.length > 1) avg = full.reduce((s, v) => s + v, 0) / full.length;
-    }
-    if (unit === "time") max = Math.ceil(Math.max(max, 60) / 120) * 120; // whole 2 h steps
+    const avg = metrics.length === 1 ? this._average(page, metrics[0]) : null;
+    // Hours in whole steps, at most six of them.
+    const step = [60, 120, 180, 240, 360, 480, 720].find((s) => max <= s * 6) ?? Math.ceil(max / 6 / 1440) * 1440;
+    if (unit === "time") max = Math.max(1, Math.ceil(max / step)) * step;
     else max = niceMax(unit === "count" ? Math.max(max, 4) : max);
     const y = (v: number) => T + plotH - (v / max) * plotH;
     const gw = Math.min(slot * 0.74, 22 * metrics.length + 10);
     const bw = gw / metrics.length;
     const every = Math.max(1, Math.ceil(46 / slot));
-    const ticks = unit === "time" ? Math.min(max / 120, 6) : ([4, 5, 3, 2, 6].find((t) => Number.isInteger(max / t)) ?? 4);
+    const ticks = unit === "time" ? max / step : ([4, 5, 3, 2, 6].find((t) => Number.isInteger(max / t)) ?? 4);
 
     // The y axis stays put; the bars scroll.
     const axis: SVGTemplateResult[] = [];
@@ -364,20 +386,14 @@ export class StatisticsTab extends JuniorTab {
       const v = (max / ticks) * k;
       axis.push(svg`<text x=${L - 6} y=${y(v) + 4} class="ylab">${this._fmt(v, unit, true)}</text>`);
     }
-    const parts: SVGTemplateResult[] = [
-      svg`<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-        <line x1="0" y1="0" x2="0" y2="6" class="hatchline"/></pattern></defs>`,
-    ];
-    page.forEach((b, i) => {
-      parts.push(svg`<rect x=${pad + slot * i} y=${T} width=${slot} height=${plotH} class="sel${b.start === this._sel ? " on" : ""}" data-b=${b.start}/>`);
-    });
+    const parts: SVGTemplateResult[] = [];
     for (let k = 0; k <= ticks; k++) {
       const yy = y((max / ticks) * k);
       parts.push(svg`<line x1="0" x2=${W} y1=${yy} y2=${yy} class="grid"/>`);
     }
     page.forEach((b, i) => {
       const x0 = pad + slot * i + (slot - gw) / 2;
-      const part = isPartial(b);
+      const cls = b.start === this._sel ? "bar on" : isPartial(b) ? "bar part" : "bar";
       rows[i].forEach((ps, j) => {
         if (!ps) return;
         const x = x0 + bw * j + (metrics.length > 1 ? 0.5 : 0);
@@ -386,19 +402,17 @@ export class StatisticsTab extends JuniorTab {
         const shown = ps.filter((p) => p.value > 0);
         shown.forEach((p, k) => {
           const y0 = y(acc), y1 = y(acc + p.value);
-          const r = k === shown.length - 1 ? Math.min(3, w / 2, y0 - y1) : 0;
+          const r = k === shown.length - 1 ? Math.min(4, w / 2, y0 - y1) : 0;
           const d = `M${x},${y0} V${y1 + r} Q${x},${y1} ${x + r},${y1} H${x + w - r} Q${x + w},${y1} ${x + w},${y1 + r} V${y0} Z`;
-          parts.push(svg`<path d=${d} fill=${p.color} class=${part ? "bar part" : "bar"}/>`);
-          if (part) parts.push(svg`<path d=${d} fill="url(#hatch)"/>`);
+          parts.push(svg`<path d=${d} fill=${p.color} class=${cls}/>`);
           acc += p.value;
         });
       });
       const firstOfMonth = STATE.period === "day" && dayOfMonth(b.start) === 1;
-      if (i % every === 0 || firstOfMonth) parts.push(svg`<text x=${pad + slot * i + slot / 2} y=${H - 7} class="xlab">${this._xlabel(b, i)}</text>`);
+      if (i % every === 0 || firstOfMonth) parts.push(svg`<text x=${pad + slot * i + slot / 2} y=${H - 7} class="xlab ${b.start === this._sel ? "on" : ""}">${this._xlabel(b, i)}</text>`);
     });
     if (avg) {
       parts.push(svg`<line x1="0" x2=${W} y1=${y(avg)} y2=${y(avg)} class="avg"/>`);
-      axis.push(svg`<text x=${L - 6} y=${y(avg) - 5} class="avglab">avg</text>`);
       parts.push(svg`<title>avg ${this._fmt(avg, unit)}</title>`);
     }
     // Hit areas on top, one per bucket (hover with a mouse, tap on a phone).
@@ -418,221 +432,196 @@ export class StatisticsTab extends JuniorTab {
     </div>`;
   }
 
-  _detail(b: Bucket | undefined): TemplateResult | typeof nothing {
-    if (!b) return nothing;
+  /** Everything about the chosen bar, whatever the chart shows. */
+  _detail(b: Bucket): TemplateResult {
+    if (!b.logged_days) return html`<div class="empty">Nothing logged.</div>`;
     const daily = STATE.period === "day";
     const avg = !daily && STATE.mode === "avg";
-    const note = this._partialNote(b);
-    const logged = daily ? "" : `${b.logged_days} of ${b.days} days logged`;
-    const per = (v: number, unit: Unit) => (b.logged_days ? this._fmt(v / b.logged_days, unit) : "–");
-    const row = (m: Metric, main: string, sub = "") => {
-      const on = STATE.metrics.includes(m.id);
-      return html`<div class="dv${on ? " on" : ""}" data-m=${m.id}><div class="dl"><i style="background:${m.color}"></i>${m.label}</div>
-        <div class="dn">${main}</div>${sub ? html`<div class="ds">${sub}</div>` : nothing}</div>`;
-    };
-    // Main value as the chart shows it; the other one (total / per day) below.
-    const v = (key: string, unit: Unit): [string, string] => {
-      const value = b[key] as number;
-      if (!b.logged_days) return ["–", ""];
-      if (daily) return [this._fmt(value, unit), ""];
-      return avg ? [`${per(value, unit)} / day`, `${this._fmt(value, unit)} total`] : [this._fmt(value, unit), `${per(value, unit)} / day`];
-    };
-    const night = avg ? per(b.night_sleep_min, "time") : this._fmt(b.night_sleep_min, "time");
-    const naps = avg ? per(b.day_sleep_min, "time") : this._fmt(b.day_sleep_min, "time");
-    const [sMain, sOther] = v("sleep_min", "time");
-    const [fMain, fOther] = v("feeds", "count");
-    const feedSub = [`${b.bottles} bottles · ${b.breast_feeds} breast`, fOther].filter(Boolean).join(" · ");
-    const [mMain, mOther] = v("milk_ml", "ml");
+    const per = (v: number, unit: Unit) => this._fmt(v / b.logged_days, unit);
+    // As the chart shows it; the other one (total / per day) in the small print.
+    const main = (v: number, unit: Unit) => (avg ? per(v, unit) : this._fmt(v, unit));
+    const other = (v: number, unit: Unit) => (daily ? "" : avg ? `${this._fmt(v, unit)} in total` : `${per(v, unit)} a day`);
+    const row = (id: string, tint: Tint, path: string, label: string, value: string, subs: string[]) =>
+      html`<div class="dv" data-m=${id}>${dot(tint, path)}<div class="dl"><b>${label}</b>${subs.filter(Boolean).map((x) => html`<small>${x}</small>`)}</div>
+        <strong class="dn">${value}</strong></div>`;
     return html`
-      <div class="dhead">
-        <div class="dtitle">${this._range(b)}</div>
-        <div class="dsub">${[logged, note].filter(Boolean).join(" · ")}</div>
-        ${daily && b.logged_days
-          ? html`<ha-button class="link open-day" appearance="plain" size="s" @click=${() => this.ctx!.open("day", b.start)}>Open day ›</ha-button>`
-          : nothing}
-      </div>
-      ${b.logged_days
-        ? html`<div class="dgrid">
-            ${row(BY_ID.milk, mMain, mOther)}
-            ${row(BY_ID.feeds, fMain, feedSub)}
-            ${row(BY_ID.sleep, sMain, `night ${night} · naps ${naps}${sOther ? ` · ${sOther}` : ""} · longest ${hm(b.longest_sleep_min)}`)}
-            ${row(BY_ID.wet, ...v("wet", "count"))}
-            ${row(BY_ID.poopy, ...v("poopy", "count"))}
-            ${row(BY_ID.diapers, ...v("diapers", "count"))}
-          </div>`
-        : html`<div class="empty">Nothing logged.</div>`}`;
+      ${daily ? nothing : html`<div class="dsub">${b.logged_days} of ${b.days} days logged</div>`}
+      ${row("milk", "feed", ICON.bottle, "Milk", main(b.milk_ml, "ml"), [other(b.milk_ml, "ml")])}
+      ${row("feeds", "feed", mdiCounter, "Feeds", main(b.feeds, "count"), [`${main(b.bottles, "count")} ${main(b.bottles, "count") === "1" ? "bottle" : "bottles"}, ${main(b.breast_feeds, "count")} breast`, other(b.feeds, "count")])}
+      ${row("sleep", "sleep", ICON.sleep, "Sleep", main(b.sleep_min, "time"), [
+        `night ${main(b.night_sleep_min, "time")}`, `naps ${main(b.day_sleep_min, "time")}, longest ${hm(b.longest_sleep_min)}`, other(b.sleep_min, "time")])}
+      ${row("diapers", "wet", ICON.diaper, "Diapers", main(b.diapers, "count"), [
+        `${main(b.wet, "count")} wet, ${main(b.poopy, "count")} poopy`, other(b.diapers, "count")])}
+      ${daily ? html`<button class="open-day" @click=${() => this.ctx!.open("day", b.start)}>Open this day${icon(mdiChevronRight)}</button>` : nothing}`;
   }
 
   static styles = [
     baseStyles,
     css`
+      .stats {
+        max-width: 900px;
+        margin: 0 auto;
+      }
       .bar {
         display: flex;
         flex-wrap: wrap;
         gap: 8px 12px;
-        align-items: center;
         margin-bottom: 12px;
       }
       .seg {
-        display: inline-flex;
-        background: var(--card-background-color);
+        flex: 1;
+        display: flex;
+        min-width: 220px;
+        max-width: 420px;
+        padding: 4px;
         border: 1px solid var(--divider-color);
-        border-radius: 20px;
-        padding: 3px;
+        border-radius: 12px;
+        background: var(--card-background-color);
       }
       .seg button {
+        flex: 1;
+        min-height: 36px;
+        padding: 0 10px;
         border: 0;
+        border-radius: 9px;
         background: none;
-        color: var(--primary-text-color);
+        color: var(--secondary-text-color);
         font: inherit;
-        font-size: 14px;
-        padding: 5px 12px;
-        border-radius: 16px;
+        font-size: var(--f2);
         cursor: pointer;
       }
       .seg button.on {
-        background: var(--primary-color);
-        color: var(--text-primary-color, white);
+        background: color-mix(in srgb, var(--primary-color) 16%, var(--card-background-color));
+        color: var(--primary-text-color);
+        font-weight: 500;
       }
       .chips {
+        margin-bottom: 12px;
+      }
+      .card {
+        padding: 12px;
+        margin-bottom: 8px;
+      }
+      .headline {
         display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
+        justify-content: space-between;
+        gap: 12px;
         margin-bottom: 10px;
       }
-      .chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        border: 1px solid var(--divider-color);
-        background: none;
-        color: var(--primary-text-color);
-        font: inherit;
-        font-size: 13px;
-        border-radius: 16px;
-        padding: 4px 11px;
-        cursor: pointer;
-      }
-      .chip.gap {
-        margin-left: 10px;
-      }
-      .chip i {
-        width: 10px;
-        height: 10px;
-        border-radius: 3px;
-        border: 1.5px solid var(--c);
-        box-sizing: border-box;
-      }
-      .chip.on {
-        border-color: var(--c);
-        background: color-mix(in srgb, var(--c) 18%, transparent);
-      }
-      .chip.on i {
-        background: var(--c);
-      }
-      .chip.other {
+      .dtitle,
+      .avgbox small {
+        font-size: var(--f1);
         color: var(--secondary-text-color);
       }
-      .head.sub {
-        margin-bottom: 6px;
+      .bigs {
+        display: flex;
+        flex-wrap: wrap;
+        column-gap: 16px;
       }
-      .what {
-        font-size: 13px;
-        color: var(--secondary-text-color);
-        flex: 1;
-        min-width: 180px;
+      .big {
+        font-size: 28px;
+        font-weight: 700;
+        line-height: 1.2;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
       }
-      .legend i.hatch {
-        background: repeating-linear-gradient(45deg, var(--secondary-text-color) 0 1.5px, transparent 1.5px 4px);
-        opacity: 0.7;
+      .big small {
+        font-size: 0.55em;
+        margin-left: 1px;
       }
-      .avglab {
-        paint-order: stroke;
-        stroke: var(--card-background-color);
-        stroke-width: 4px;
-        stroke-linejoin: round;
+      .avgbox {
+        flex: none;
+        text-align: right;
       }
-      .sel {
-        fill: transparent;
+      .avgbox b {
+        display: block;
+        margin-top: 4px;
+        font-size: var(--f2);
+        font-weight: 500;
       }
-      .sel.on {
-        fill: var(--secondary-background-color);
-        opacity: 0.8;
+      .legend {
+        margin-bottom: 8px;
+      }
+      .ylab,
+      .xlab {
+        font-size: calc(var(--f1) - 1px);
+      }
+      .xlab.on {
+        fill: var(--primary-text-color);
+        font-weight: 700;
       }
       .hit {
         fill: transparent;
         cursor: pointer;
       }
-      path.part {
-        opacity: 0.5;
+      path.bar {
+        opacity: 0.55;
       }
-      .hatchline {
-        stroke: var(--card-background-color);
-        stroke-width: 2.5;
-        opacity: 0.8;
+      path.bar.part {
+        opacity: 0.3;
+      }
+      path.bar.on {
+        opacity: 1;
       }
       .empty {
         padding: 40px 0;
         text-align: center;
       }
       .detail {
-        border-top: 1px solid var(--divider-color);
-        margin-top: 10px;
-        padding-top: 10px;
-        min-height: 90px;
-      }
-      .dhead {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        gap: 4px 12px;
-        margin-bottom: 8px;
-      }
-      .dtitle {
-        font-weight: 500;
-        font-size: 15px;
+        padding: 4px 12px 0;
       }
       .dsub {
         color: var(--secondary-text-color);
-        font-size: 13px;
-        flex: 1;
+        font-size: var(--f1);
       }
-      .dgrid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-        gap: 8px 16px;
+      .detail > .dsub {
+        padding: 8px 0 4px;
       }
       .dv {
-        opacity: 0.75;
-      }
-      .dv.on {
-        opacity: 1;
-      }
-      .dl {
         display: flex;
         align-items: center;
-        gap: 6px;
-        color: var(--secondary-text-color);
-        font-size: 13px;
+        gap: 12px;
+        min-height: 52px;
+        padding: 6px 0;
       }
-      .dl i {
-        width: 10px;
-        height: 10px;
-        border-radius: 3px;
-        display: inline-block;
+      .dl {
+        flex: 1;
+        min-width: 0;
+      }
+      .dl b {
+        display: block;
+        font-size: calc(var(--f2) + 1px);
+        font-weight: 400;
+      }
+      .dl small {
+        display: block;
+        font-size: var(--f1);
+        line-height: 1.35;
+        color: var(--secondary-text-color);
       }
       .dn {
-        font-size: 18px;
+        font-size: calc(var(--f3) + 1px);
+        font-weight: 700;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .open-day {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: calc(100% + 24px);
+        min-height: 48px;
+        margin: 4px -12px 0;
+        padding: 0 12px;
+        border: 0;
+        border-top: 1px solid var(--divider-color);
+        border-radius: 0 0 var(--ha-card-border-radius, 12px) var(--ha-card-border-radius, 12px);
+        background: none;
+        color: var(--primary-color);
+        font: inherit;
+        font-size: var(--f2);
         font-weight: 500;
-        margin-top: 2px;
-      }
-      .dv.on .dn {
-        color: var(--primary-text-color);
-      }
-      .ds {
-        color: var(--secondary-text-color);
-        font-size: 12px;
-        margin-top: 1px;
+        cursor: pointer;
       }
       .plot {
         display: flex;
@@ -661,19 +650,20 @@ export class StatisticsTab extends JuniorTab {
         min-height: 30px;
       }
       .plabel {
-        font-size: 13px;
+        font-size: var(--f1);
         color: var(--secondary-text-color);
         text-align: center;
       }
       .latest[hidden] {
         display: none;
       }
-      @media (max-width: 480px) {
-        .stats {
-          padding: 12px;
+      /* The Large text setting (phones). */
+      @media (max-width: 870px) {
+        :host([large-text]) .big {
+          font-size: 38px;
         }
-        .dgrid {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
+        .seg {
+          max-width: none;
         }
       }
     `,

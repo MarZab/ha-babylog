@@ -1,46 +1,37 @@
-// <junior-journal>: log entries as one element, used by the Journal tab (every entry of every
-// kind) and the Day tab (that day's entries). It draws the entries on a timeline (grouped by day
-// when they span several), has an add box on top (a note straight away, or a sleep, breast feed,
-// bottle or diaper with its own fields, or photos) and edits and deletes entries in place,
-// through babylog/entry/*. After a change it fires `journal-changed` so its owner reloads.
+// <junior-journal>: log entries, on the Journal tab and the Day tab. With day headings (groups) notes
+// and photos are cards of their own and the rows between them share one. A tap on an entry opens the
+// entry sheet; photos dropped on the list are added, then `journal-changed` makes its owner reload.
 //
 //   el.ctx = ctx                      // the tab's ctx (ws, lang, hass, open)
 //   el.entries = [{id, kind?, at, end?, date, text, wet, pooped, left_breast, right_breast, amount_ml}]
 //                                     // kind missing = a note (comment)
 //   el.options = {
-//     day: "YYYY-MM-DD" | null,       // one day: new entries default to that day
-//     add: true,                      // the add box on top
-//     groups: true,                   // day headers (several days)
-//     link: true,                     // day headers / times open the Day tab
-//     fold: ["comment", "photo"],     // only these kinds until "Show all entries"
-//     empty: "text when there are no entries", emptyFolded: "... when the folded ones hide all",
+//     day: "YYYY-MM-DD" | null,       // one day: dropped photos default to that day
+//     add: true,                      // photos can be dropped here
+//     groups: true,                   // day headings (several days)
+//     link: true,                     // day headings open the Day tab
+//     empty: "text when there are no entries",
 //   }
 //
 // Times are Home Assistant's local time, shown and sent (without a zone).
 
-import "@home-assistant/webawesome/dist/components/input/input.js";
-import "@home-assistant/webawesome/dist/components/textarea/textarea.js";
-import { mdiClose, mdiDotsHorizontal } from "@mdi/js";
+import { mdiChevronRight, mdiClose } from "@mdi/js";
 import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult } from "lit";
 
 import { clock, dateOf, diffDays, minutesOf } from "../kit/dates.js";
-import { valueOf } from "../kit/fields.js";
-import "../kit/ha/button.js";
-import { baseStyles, C, day, dayOfMonth, errMsg, HA, hm, spinner, timeOf } from "./common.js";
+import { upload } from "../kit/upload.js";
+import { baseStyles, day, dot, errMsg, HA, hm, ICON, icon, spinner, timeOf, TINT } from "./common.js";
 import { openEntry } from "./entry-open.js";
 import type { Ctx, Entry, EntryKind } from "./types.js";
 
-export const KINDS: Record<EntryKind, { label: string; color: string; session?: boolean }> = {
-  comment: { label: "Note", color: C.note },
-  sleep: { label: "Sleep", color: C.sleep, session: true },
-  feeding: { label: "Breast", color: C.feed, session: true },
-  bottle: { label: "Bottle", color: C.bottle, session: true },
-  diaper: { label: "Diaper", color: C.wet },
-  photo: { label: "Photo", color: C.photo },
+export const KINDS: Record<EntryKind, { label: string; session?: boolean }> = {
+  comment: { label: "Note" },
+  sleep: { label: "Sleep", session: true },
+  feeding: { label: "Breast", session: true },
+  bottle: { label: "Bottle", session: true },
+  diaper: { label: "Diaper" },
+  photo: { label: "Photo" },
 };
-const ADD_KINDS: EntryKind[] = ["sleep", "feeding", "bottle", "diaper"];
-// Folded lists (the Day tab) show these kinds until "show all" is on; kept while the panel is open.
-let SHOW_ALL = false;
 // Signed photo URLs by "<id>|<size>" (auth/sign_path), for <img>.
 const SIGNED = new Map<string, Promise<string>>();
 
@@ -49,9 +40,7 @@ export interface JournalOptions {
   add?: boolean;
   groups?: boolean;
   link?: boolean;
-  fold?: EntryKind[];
   empty?: string;
-  emptyFolded?: string;
 }
 
 /** The open entry form. Times are datetime-local values ("YYYY-MM-DDTHH:MM", HA's zone). */
@@ -70,8 +59,6 @@ export interface EntryForm {
   amount: string;
   saving: boolean;
   error: string | null;
-  /** The add box's note, saved straight away. */
-  quick?: boolean;
 }
 
 /** Minutes from "1h 20m", "1:20", "80", "1h", "20m"; null when empty or unreadable. */
@@ -114,23 +101,30 @@ export function payload(f: EntryForm): Record<string, unknown> {
   return data;
 }
 
-/** Upload one photo (POST /api/babylog/photo); returns an error line or null on success. Shared by
- * the journal's add box and the entry sheet. */
-export async function uploadPhoto(ctx: Ctx, file: File, opts: { caption?: string; defaultAt: string }): Promise<string | null> {
+/** Upload one photo (POST /api/babylog/photo); returns an error line or null on success. With an `id` it
+ * can be sent again: if the first try did arrive, what was changed since `before` is written to it. */
+export async function uploadPhoto(ctx: Ctx, file: File, opts: { caption?: string; defaultAt: string; id?: string; before?: string }): Promise<string | null> {
   const q = new URLSearchParams({ baby_id: ctx.babyId ?? "", default_at: opts.defaultAt });
   if (opts.caption) q.set("caption", opts.caption);
+  if (opts.id) q.set("id", opts.id); // sent again, the server keeps the one it has
   try {
-    const res = await ctx.hass.fetchWithAuth!(`/api/babylog/photo?${q}`, {
-      method: "POST",
-      body: file,
-      headers: { "Content-Type": file.type || "application/octet-stream" },
-    });
-    if (!res.ok) return `${file.name}: ${((await res.json().catch(() => ({}))) as { message?: string }).message ?? res.statusText}`;
+    const entry = await upload<Partial<Entry>>(ctx.hass, `/api/babylog/photo?${q}`, file);
+    if (opts.id && entry?.id) {
+      const changes: Record<string, unknown> = {};
+      if ((entry.text ?? "") !== (opts.caption ?? "")) changes.text = opts.caption ?? "";
+      // not when it has the time of the picture itself
+      if (opts.before && opts.before !== opts.defaultAt && local(entry.at!, HA.tz) === opts.before) changes.at = opts.defaultAt;
+      if (Object.keys(changes).length) await ctx.ws("babylog/entry/update", { entry_id: entry.id, ...changes });
+    }
     return null;
   } catch (err) {
     return `${file.name}: ${errMsg(err)}`;
   }
 }
+
+/** The images and videos among some files. */
+export const mediaFiles = (files: File[]): File[] =>
+  files.filter((f) => f.type.startsWith("image/") || f.type.startsWith("video/") || /\.(heic|heif|mov|mp4)$/i.test(f.name));
 
 export class JuniorJournal extends LitElement {
   static properties = {
@@ -145,14 +139,8 @@ export class JuniorJournal extends LitElement {
 
   _o: Required<Pick<JournalOptions, "add" | "groups" | "link">> & JournalOptions = { add: false, groups: false, link: true };
   _entries: Entry[] | null = null;
-  _menu: string | null = null; // entry id with its actions open
-  _confirm: string | null = null; // entry id asking "delete?"
-  _note = ""; // the add box's note text
-  _noteError: string | null = null;
-  _noteSaving = false;
+  _error: string | null = null; // why dropped files were not added
   _uploading = 0;
-  _busy: string | null = null;
-  _rowError: { id: string; text: string } | null = null;
   _photos = new Map<string, string | null>(); // thumbnails: src, or null when it failed
   _lightbox: { src: string | null; video?: boolean } | null = null;
 
@@ -205,7 +193,7 @@ export class JuniorJournal extends LitElement {
 
   _showPhotos(): void {
     if (!this.ctx) return;
-    for (const e of this._shown()) {
+    for (const e of this._entries ?? []) {
       if (e.kind !== "photo" || this._photos.has(e.id)) continue;
       this._photos.set(e.id, "");
       this._signed(e.id, "thumb").then(
@@ -229,28 +217,20 @@ export class JuniorJournal extends LitElement {
   }
 
   async _upload(files: File[]): Promise<void> {
-    const media = files.filter(
-      (f) => f.type.startsWith("image/") || f.type.startsWith("video/") || /\.(heic|heif|mov|mp4)$/i.test(f.name),
-    );
-    if (!media.length) {
-      this._noteError = files.length ? "Only images and videos can be added." : null;
-      this.requestUpdate();
-      return;
-    }
-    this._uploading = media.length;
-    this._noteError = null;
+    const media = mediaFiles(files);
+    this._error = files.length && !media.length ? "Only images and videos can be added." : null;
+    this._uploading += media.length; // some dropped before may still be going
     this.requestUpdate();
-    const caption = this._note.trim();
+    const ctx = this.ctx!; // the baby and day they were dropped on, also when another is shown since
+    const defaultAt = this._defaultAt();
     const errors: string[] = [];
     for (const file of media) {
-      const err = await uploadPhoto(this.ctx!, file, { caption, defaultAt: this._defaultAt() });
+      const err = await uploadPhoto(ctx, file, { defaultAt });
       if (err) errors.push(err);
       this._uploading -= 1;
       this.requestUpdate();
     }
-    if (caption && errors.length < media.length) this._note = "";
-    this._noteError = errors.length ? errors.join(" · ") : null;
-    this._uploading = 0;
+    if (errors.length) this._error = errors.join(" · ");
     this.requestUpdate();
     if (errors.length < media.length) this._changed();
   }
@@ -261,17 +241,9 @@ export class JuniorJournal extends LitElement {
   get _lang(): string {
     return this.ctx?.lang ?? navigator.language;
   }
-  _time(iso: string): string {
-    return timeOf(iso, this._lang);
-  }
   _changed(): void {
     this.dispatchEvent(new CustomEvent("journal-changed", { bubbles: true, composed: true }));
   }
-  _err(err: unknown): string {
-    if ((err as { code?: string } | null)?.code === "not_found") return "This entry no longer exists (deleted in the app?).";
-    return errMsg(err);
-  }
-
   /** Default start of a new entry: now on today (or no day), 12:00 on another day. */
   _defaultAt(): string {
     const now = local(new Date(), this._tz);
@@ -279,136 +251,56 @@ export class JuniorJournal extends LitElement {
     return !d || d === now.slice(0, 10) ? now : `${d}T12:00`;
   }
 
-  // MARK: writes
-
-  /** Add the typed note straight away (a comment on the day shown). Structured kinds go through the
-   * entry sheet (the add chips). */
-  async _submitNote(): Promise<void> {
-    const text = this._note.trim();
-    if (!text || this._noteSaving) return;
-    this._noteSaving = true;
-    this._noteError = null;
-    this.requestUpdate();
-    try {
-      await this.ctx!.ws("babylog/entry/add", { kind: "comment", at: this._defaultAt(), text });
-      this._note = "";
-      this._changed();
-    } catch (err) {
-      this._noteError = this._err(err);
-    }
-    this._noteSaving = false;
-    this.requestUpdate();
-  }
-
-  async _delete(id: string): Promise<void> {
-    this._busy = id;
-    this.requestUpdate();
-    try {
-      await this.ctx!.ws("babylog/entry/delete", { entry_id: id });
-      this._confirm = this._menu = null;
-      this._entries = (this._entries ?? []).filter((x) => x.id !== id);
-      this._changed();
-    } catch (err) {
-      this._rowError = { id, text: this._err(err) };
-    }
-    this._busy = null;
-    this.requestUpdate();
-  }
-
-  // MARK: actions
-
-  /** Add a structured entry of this kind: open the shared entry sheet. */
-  _new(kind: EntryKind): void {
-    this._menu = this._confirm = null;
-    openEntry(this, { kind, mode: "add", day: this._o.day });
-  }
-
-  /** Edit an entry: open the shared entry sheet. */
-  _edit(id: string): void {
-    const e = this._entries?.find((x) => x.id === id);
-    if (!e) return;
-    this._menu = this._confirm = null;
-    openEntry(this, { kind: e.kind, mode: "edit", entry: e });
-  }
-
-  _set(patch: Record<string, unknown>): void {
-    Object.assign(this, patch);
-    this.requestUpdate();
-  }
-
-  _onKey(ev: KeyboardEvent): void {
-    if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
-      ev.preventDefault();
-      void this._submitNote();
-    }
-  }
-
-  _onSubmit(ev: Event): void {
-    ev.preventDefault();
-    void this._submitNote();
-  }
-
   // MARK: render
 
-  _summary(e: Entry): { title: string | null; sub: string } {
-    const t = (iso: string) => this._time(iso);
-    const span = () => {
-      if (!e.end) return `since ${t(e.at)} · running`;
-      const min = (new Date(e.end).getTime() - new Date(e.at).getTime()) / 60000;
-      return `${t(e.at)} – ${t(e.end)} · ${hm(min)}`;
-    };
+  /** What an entry says: its line, what else there is to know, and when. */
+  _summary(e: Entry): { title: string; sub: string[] } {
+    const t = (iso: string) => timeOf(iso, this._lang);
+    const min = e.end ? (new Date(e.end).getTime() - new Date(e.at).getTime()) / 60000 : null;
+    const took = min == null ? "running" : `took ${hm(min)}`;
+    const note = e.text ? [e.text] : [];
     switch (e.kind) {
       case "sleep":
-        return { title: "Sleep", sub: span() };
+        return min == null ? { title: "Asleep", sub: ["running", ...note] } : { title: `Slept ${hm(min)}`, sub: [`until ${t(e.end!)}`, ...note] };
       case "feeding": {
-        const side = e.left_breast && e.right_breast ? "Both sides" : e.left_breast ? "Left" : e.right_breast ? "Right" : "Breast";
-        return { title: `Breast · ${side}`, sub: span() };
+        const side = e.left_breast && e.right_breast ? "Both breasts" : e.left_breast ? "Left breast" : e.right_breast ? "Right breast" : "Breast";
+        return { title: side, sub: [took, ...note] };
       }
       case "bottle":
-        return { title: `Bottle${e.amount_ml != null ? ` · ${e.amount_ml} mL` : ""}`, sub: span() };
+        return { title: `Bottle${e.amount_ml != null ? `, ${e.amount_ml} mL` : ""}`, sub: [took, ...note] };
       case "diaper":
-        return { title: `Diaper · ${[e.wet && "wet", e.pooped && "poopy"].filter(Boolean).join(" + ") || "dry"}`, sub: t(e.at) };
+        return { title: `${e.wet && e.pooped ? "Wet and poopy" : e.pooped ? "Poopy" : e.wet ? "Wet" : "Dry"} diaper`, sub: note };
+      case "photo":
+        return { title: e.text || (e.photo?.video ? "Video" : "Photo"), sub: [] };
       default:
-        return { title: null, sub: t(e.at) };
+        return { title: e.text ?? "", sub: [] };
     }
   }
 
-  _dayHead(date: string): TemplateResult {
+  /** "Today", "Yesterday" or the weekday; and the date that goes with it. */
+  _dayName(date: string): { name: string; date: string } {
     const lang = this._lang;
-    const todayDate = dateOf(new Date(), this._tz);
-    const diff = diffDays(date, todayDate);
-    let rel = "";
-    if (diff === 0 || diff === 1) {
-      try {
-        rel = new Intl.RelativeTimeFormat(lang, { numeric: "auto" }).format(-diff, "day");
-      } catch {
-        rel = diff ? "yesterday" : "today";
-      }
-      rel = rel.charAt(0).toLocaleUpperCase(lang) + rel.slice(1);
-    }
+    const now = dateOf(new Date(), this._tz);
+    const diff = diffDays(date, now);
+    const opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "long", ...(date.slice(0, 4) !== now.slice(0, 4) ? { year: "numeric" } : {}) };
     const weekday = day(date, lang, { weekday: "long" });
-    const month = day(date, lang, { month: "short", ...(date.slice(0, 4) !== todayDate.slice(0, 4) ? { year: "numeric" } : {}) });
-    const inner = html`<span class="badge"><b>${dayOfMonth(date)}</b><small>${month}</small></span>
-      <span class="dname"><b>${rel || weekday}</b>${rel ? html`<small>${weekday}</small>` : nothing}</span>`;
+    const rel = diff === 0 ? "Today" : diff === 1 ? "Yesterday" : "";
+    return { name: rel || weekday, date: `${rel ? `${weekday}, ` : ""}${day(date, lang, opts)}` };
+  }
+
+  _dayHead(d: string): TemplateResult {
+    const { name, date } = this._dayName(d);
+    const inner = html`<b>${name}</b><small>${date}</small>`;
     return this._o.link
-      ? html`<button class="dayhead" title="Open this day" @click=${() => this.ctx?.open("day", date)}>${inner}<span class="chev">›</span></button>`
+      ? html`<button class="dayhead" title="Open this day" @click=${() => this.ctx?.open("day", d)}>${inner}${icon(mdiChevronRight)}</button>`
       : html`<div class="dayhead">${inner}</div>`;
   }
 
   _entry(e: Entry): TemplateResult {
-    const k = KINDS[e.kind] ?? KINDS.comment;
-    const color = e.kind === "diaper" && e.pooped ? C.poopy : k.color;
-    const open = this._menu === e.id || this._confirm === e.id;
-    const busy = this._busy === e.id;
-    const tools =
-      this._confirm === e.id
-        ? html`<span class="ask">Delete?</span>
-            <ha-button class="btn danger" variant="danger" appearance="outlined" ?loading=${busy} ?disabled=${busy}
-              @click=${() => void this._delete(e.id)}>Delete</ha-button>
-            <ha-button class="btn keep" appearance="outlined" @click=${() => this._set({ _confirm: null, _menu: null })}>Keep</ha-button>`
-        : html`<ha-button class="tool edit" appearance="plain" size="xs" @click=${() => this._edit(e.id)}>Edit</ha-button>
-            <ha-button class="tool del" appearance="plain" variant="neutral" size="xs" @click=${() => this._set({ _confirm: e.id })}>Delete</ha-button>`;
     const { title, sub } = this._summary(e);
+    // One day's list can hold entries of the day before (just after midnight): say so.
+    if (this._o.day && e.date !== this._o.day) sub.unshift(this._dayName(e.date).name.toLowerCase());
+    const tint = e.kind === "diaper" && e.pooped && !e.wet ? "poopy" : TINT[e.kind];
     const src = this._photos.get(e.id);
     const isVideo = !!e.photo?.video;
     const photo =
@@ -417,81 +309,36 @@ export class JuniorJournal extends LitElement {
             @click=${() => void this._openPhoto(e.id, isVideo)}>${src
               ? html`<img src=${src} alt=${e.text || "Photo"} loading="lazy" />`
               : html`<img alt=${e.text || "Photo"} class=${src === null ? "broken" : ""} />`}${isVideo
-              ? html`<span class="live"><span class="dot"></span>LIVE</span>`
+              ? html`<span class="live"><span class="rec"></span>LIVE</span>`
               : nothing}</button>`
         : nothing;
-    const when =
-      this._o.link && !this._o.day
-        ? html`<button class="time" title="Open this day" @click=${() => this.ctx?.open("day", e.date)}>${sub}</button>`
-        : html`<span class="time">${sub}</span>`;
-    return html`<li class="entry kind-${e.kind}${open ? " open" : ""}" style="--c:${color}">
-      <div class="meta">${title ? html`<span class="etitle">${title}</span>` : nothing}${when}
-        <span class="tools">${tools}</span>
-        <ha-icon-button class="iconbtn more" .path=${mdiDotsHorizontal} label="Edit or delete"
-          @click=${() => this._set({ _menu: this._menu === e.id ? null : e.id })}></ha-icon-button>
-      </div>
-      ${photo}
-      ${e.text ? html`<div class="text${title ? " aside" : ""}">${e.text}</div>` : nothing}
-      ${this._rowError?.id === e.id ? html`<div class="err">${this._rowError.text}</div>` : nothing}
-    </li>`;
+    return html`<li class="entry kind-${e.kind}">${photo}
+      <button class="line" title="Edit or delete" @click=${() => openEntry(this, { kind: e.kind, mode: "edit", entry: e })}>
+        ${dot(tint, e.kind === "diaper" ? ICON[tint === "poopy" ? "poopy" : "wet"] : ICON[e.kind])}
+        <span class="what"><span class="etitle">${title}</span>${sub.length ? html`<small>${sub.join(", ")}</small>` : nothing}</span>
+        <time>${timeOf(e.at, this._lang)}</time>
+      </button></li>`;
   }
 
-  _addBox(): TemplateResult | typeof nothing {
-    if (!this._o.add) return nothing;
-    const todayDate = dateOf(new Date(), this._tz);
-    const d = this._o.day;
-    const placeholder =
-      !d || d === todayDate ? "How was today? Write a note…" : `A note for ${day(d, this._lang, { weekday: "long", day: "numeric", month: "long" })}…`;
-    const saving = this._noteSaving;
-    const kinds = ADD_KINDS.filter((k) => k !== "feeding" || this.ctx?.baby?.settings?.breastfeeding !== false);
-    return html`<form class="note${this._note.trim() ? " has-text" : ""}"
-      @submit=${(ev: Event) => this._onSubmit(ev)} @keydown=${(ev: KeyboardEvent) => this._onKey(ev)}>
-      <wa-textarea class="note-text" resize="auto" rows="1" placeholder=${placeholder} .value=${this._note} ?disabled=${saving}
-        aria-label="New note" @input=${(ev: Event) => this._set({ _note: valueOf(ev), _noteError: null })}></wa-textarea>
-      <div class="row">
-        <span class="addlabel">Add</span>
-        ${kinds.map((k) => html`<button type="button" class="chip" style="--c:${KINDS[k].color}" data-kind=${k} @click=${() => this._new(k)}><i></i>${KINDS[k].label}</button>`)}
-        <button type="button" class="chip" style="--c:${KINDS.photo.color}" title="Add photos or videos (or drop them here)"
-          @click=${() => this.shadowRoot?.querySelector<HTMLInputElement>("#files")?.click()}><i></i>Photo</button>
-        <input type="file" id="files" accept="image/*,video/*,.heic,.heif,.mov,.mp4" multiple hidden @change=${(ev: Event) => {
-          const input = ev.target as HTMLInputElement;
-          void this._upload([...(input.files ?? [])]);
-          input.value = "";
-        }} />
-        <span class="grow"></span>
-        <ha-button class="btn primary send" ?loading=${saving} @click=${() => void this._submitNote()}>Add note</ha-button>
-      </div>
-      ${this._uploading ? html`<div class="uploading">${spinner()} Adding ${this._uploading} item${this._uploading === 1 ? "" : "s"}…</div>` : nothing}
-      ${this._noteError ? html`<div class="err">${this._noteError}</div>` : nothing}
-      <div class="drophint">Drop photos or videos to add them${this._o.day ? "" : " (dated by the file)"}</div>
-    </form>`;
-  }
-
-  /** The entries shown (folded to fold's kinds until "show all"). */
-  _shown(): Entry[] {
-    const o = this._o;
-    const all = this._entries ?? [];
-    return o.fold && !SHOW_ALL ? all.filter((e) => o.fold!.includes(e.kind)) : all;
+  /** A day's entries as cards: a note or photo each its own, the others between them together. */
+  _cards(entries: Entry[]): TemplateResult[] {
+    const cards: Entry[][] = [];
+    const own = (e: Entry) => e.kind === "comment" || e.kind === "photo";
+    for (const e of entries) {
+      const prev = cards[cards.length - 1];
+      if (prev && !own(e) && !own(prev[0])) prev.push(e);
+      else cards.push([e]);
+    }
+    return cards.map((c) => html`<ul class="card">${c.map((e) => this._entry(e))}</ul>`);
   }
 
   render() {
     if (!this.options || !this._entries) return nothing;
     const o = this._o;
-    const entries = this._shown();
-    let fold: TemplateResult | typeof nothing = nothing;
-    if (o.fold) {
-      const hidden = this._entries.filter((e) => !o.fold!.includes(e.kind)).length;
-      if (hidden)
-        fold = html`<button class="fold" aria-expanded=${String(SHOW_ALL)} @click=${() => {
-          SHOW_ALL = !SHOW_ALL;
-          this.requestUpdate();
-        }}>${SHOW_ALL
-          ? "Only notes and photos"
-          : html`Show all entries <span class="count">${hidden} more: feeds, sleeps, diapers</span>`}<span class="chev">${SHOW_ALL ? "▴" : "▾"}</span></button>`;
-    }
+    const entries = this._entries;
     let list: TemplateResult | typeof nothing = nothing;
     if (!entries.length) {
-      list = o.empty ? html`<div class="empty">${this._entries.length ? (o.emptyFolded ?? o.empty) : o.empty}</div>` : nothing;
+      list = o.empty ? html`<div class="empty">${o.empty}</div>` : nothing;
     } else if (o.groups) {
       const groups: { date: string; items: Entry[] }[] = [];
       for (const e of entries) {
@@ -499,10 +346,13 @@ export class JuniorJournal extends LitElement {
         if (g && g.date === e.date) g.items.push(e);
         else groups.push({ date: e.date, items: [e] });
       }
-      list = html`${groups.map((g) => html`<section>${this._dayHead(g.date)}<ul>${g.items.map((e) => this._entry(e))}</ul></section>`)}`;
+      list = html`${groups.map((g) => html`<section>${this._dayHead(g.date)}${this._cards(g.items)}</section>`)}`;
     } else list = html`<ul>${entries.map((e) => this._entry(e))}</ul>`;
 
-    return html`${this._addBox()}${list}${fold}
+    return html`<div class="drophint">Drop photos or videos to add them${o.day ? "" : " (dated by the file)"}</div>
+      ${this._uploading ? html`<div class="uploading">${spinner()} Adding ${this._uploading} item${this._uploading === 1 ? "" : "s"}…</div>` : nothing}
+      ${this._error ? html`<div class="err" role="alert">${this._error}</div>` : nothing}
+      ${list}
       ${this._lightbox
         ? html`<div class="lightbox" @click=${() => this._set({ _lightbox: null })}>
             ${this._lightbox.src
@@ -516,306 +366,128 @@ export class JuniorJournal extends LitElement {
         : nothing}`;
   }
 
+  _set(patch: Record<string, unknown>): void {
+    Object.assign(this, patch);
+    this.requestUpdate();
+  }
+
   static styles = [
     baseStyles,
     css`
-      :host {
-        display: block;
-        --note: #e9cf6f;
-      }
       ul {
         list-style: none;
         margin: 0;
-        padding: 0 0 0 18px;
-        position: relative;
-      }
-      ul::before {
-        content: "";
-        position: absolute;
-        left: 5px;
-        top: 10px;
-        bottom: 10px;
-        width: 2px;
-        border-radius: 1px;
-        background: color-mix(in srgb, var(--secondary-text-color) 22%, transparent);
-      }
-      .entry {
-        position: relative;
-        padding: 7px 0 9px 10px;
-      }
-      .entry::before {
-        content: "";
-        position: absolute;
-        left: -17px;
-        top: 12px;
-        width: 10px;
-        height: 10px;
-        border-radius: 50%;
-        background: var(--c);
-        box-shadow: 0 0 0 3px var(--card-background-color, white);
-      }
-      .meta {
-        display: flex;
-        align-items: baseline;
-        gap: 4px 10px;
-        min-height: 24px;
-        flex-wrap: wrap;
-      }
-      .etitle {
-        font-size: 14px;
-        font-weight: 500;
-      }
-      .time {
-        font-size: 12px;
-        color: var(--secondary-text-color);
-        font-variant-numeric: tabular-nums;
-        letter-spacing: 0.01em;
-        border: 0;
-        background: none;
         padding: 0;
-        font-family: inherit;
       }
-      button.time {
-        cursor: pointer;
+      ul.card {
+        padding: 4px 12px;
+        margin-bottom: 8px;
+        overflow: hidden;
       }
-      button.time:hover {
-        color: var(--primary-color);
-      }
-      .kind-comment .meta {
-        align-items: center;
-      }
-      .text {
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        font-size: 15px;
-        line-height: 1.5;
-        margin-top: 1px;
-      }
-      .text.aside {
-        font-size: 13px;
-        color: var(--secondary-text-color);
-        font-style: italic;
-      }
-      .tools {
-        display: none;
-        align-items: center;
-        gap: 6px;
-        margin-left: auto;
-        font-size: 13px;
-      }
-      .entry.open .tools,
-      .entry:hover .tools {
-        display: inline-flex;
-      }
-      .entry.open .more {
-        display: none;
-      }
-      .tool {
-        --ha-button-height: 24px;
-        --wa-form-control-padding-inline: 6px;
-        font-size: 13px;
-      }
-      .tool.del {
-        color: var(--secondary-text-color);
-      }
-      .tool.del:hover {
-        color: var(--error-color, #db4437);
-      }
-      .more {
-        margin-left: auto;
-        --icon-button-size: 28px;
-        --icon-size: 18px;
-        color: var(--secondary-text-color);
-        display: none;
-        align-self: center;
-      }
-      @media (hover: none) {
-        .more {
-          display: inline-flex;
-        }
-        .entry:hover .tools {
-          display: none;
-        }
-        .entry.open .tools {
-          display: inline-flex;
-        }
-      }
-      .ask {
-        color: var(--secondary-text-color);
-        font-size: 13px;
-      }
-      .err {
-        color: var(--error-color, #db4437);
-        font-size: 13px;
-        margin-top: 6px;
-      }
-      .empty {
-        color: var(--secondary-text-color);
-        font-size: 14px;
-        padding: 4px 0 8px;
-      }
-      section {
-        margin-bottom: 14px;
-      }
-      section ul {
-        margin-left: 22px;
-      }
-      .dayhead {
+      .line {
         display: flex;
         align-items: center;
         gap: 12px;
+        width: 100%;
+        min-height: 52px;
+        box-sizing: border-box;
+        padding: 6px 0;
         border: 0;
         background: none;
-        padding: 4px 0 6px;
         color: inherit;
         font: inherit;
         text-align: left;
+        cursor: pointer;
+      }
+      @media (hover: hover) {
+        .line:hover .etitle {
+          color: var(--primary-color);
+        }
+      }
+      .what {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .etitle {
+        display: block;
+        font-size: calc(var(--f2) + 1px);
+        line-height: 1.35;
+        white-space: pre-wrap;
+      }
+      .what small {
+        display: block;
+        font-size: calc(var(--f1) + 0.5px);
+        line-height: 1.35;
+        color: var(--secondary-text-color);
+        white-space: pre-wrap;
+      }
+      time {
+        flex: none;
+        font-size: var(--f1);
+        color: var(--secondary-text-color);
+        font-variant-numeric: tabular-nums;
+      }
+      .err {
+        color: var(--error-color, #db4437);
+        font-size: var(--f2);
+        margin: 6px 0;
+      }
+      .empty {
+        padding: 8px 0;
+      }
+      section {
+        margin-bottom: 18px;
+      }
+      .dayhead {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
         width: 100%;
+        box-sizing: border-box;
+        border: 0;
+        background: none;
+        padding: 4px 4px 8px 12px;
+        color: inherit;
+        font: inherit;
+        text-align: left;
       }
       button.dayhead {
         cursor: pointer;
       }
-      button.dayhead:hover .dname b {
-        color: var(--primary-color);
-      }
-      .badge {
-        width: 44px;
-        height: 44px;
-        border-radius: 12px;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        flex: none;
-        background: color-mix(in srgb, var(--note) 22%, var(--card-background-color, white));
-        line-height: 1;
-      }
-      .badge b {
-        font-size: 18px;
-        font-weight: 600;
-      }
-      .badge small {
-        font-size: 11px;
-        color: var(--secondary-text-color);
-        margin-top: 2px;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-      }
-      .dname {
-        display: flex;
-        flex-direction: column;
-        line-height: 1.25;
-      }
-      .dname b {
-        font-size: 15px;
+      .dayhead b {
+        font-size: var(--f3);
         font-weight: 500;
       }
-      .dname small {
-        font-size: 12px;
+      .dayhead small {
+        font-size: var(--f1);
         color: var(--secondary-text-color);
-      }
-      .chev {
-        margin-left: auto;
-        color: var(--secondary-text-color);
-        font-size: 20px;
-        opacity: 0.6;
-      }
-      form {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-      form .row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px 8px;
-      }
-      .grow {
         flex: 1;
       }
-      .note {
-        background: var(--secondary-background-color);
-        border: 1px solid var(--divider-color);
-        border-radius: 14px;
-        padding: 10px 12px;
-        margin: 4px 0 14px;
-      }
-      .note-text {
-        --wa-form-control-border-color: transparent;
-        --wa-form-control-background-color: transparent;
-        --wa-focus-ring: none;
-        font-size: 15px;
-      }
-      .note-text::part(textarea) {
-        padding: 4px 2px;
-        max-height: 320px;
-      }
-      .note .send {
-        display: none;
-      }
-      .note.has-text .send {
-        display: inline-block;
-      }
-      .addlabel {
-        font-size: 12px;
+      .dayhead .icon {
+        align-self: center;
+        width: 20px;
+        height: 20px;
         color: var(--secondary-text-color);
-        margin-right: 2px;
-      }
-      .chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        border: 1px solid var(--divider-color);
-        background: var(--card-background-color);
-        color: var(--primary-text-color);
-        font: inherit;
-        font-size: 13px;
-        border-radius: 16px;
-        padding: 3px 10px;
-        cursor: pointer;
-      }
-      .chip:hover {
-        border-color: var(--c);
-        background: color-mix(in srgb, var(--c) 14%, var(--card-background-color));
-      }
-      .chip i {
-        width: 9px;
-        height: 9px;
-        border-radius: 50%;
-        background: var(--c);
-      }
-      .kind-comment {
-        background: color-mix(in srgb, var(--note) 13%, var(--card-background-color, white));
-        border-radius: 12px;
-        padding: 9px 12px 10px;
-        margin: 4px 0 6px 6px;
-        border: 1px solid color-mix(in srgb, var(--note) 30%, transparent);
-      }
-      .kind-comment::before {
-        left: -23px;
-        top: 16px;
-        width: 12px;
-        height: 12px;
-      }
-      .kind-comment .text {
-        font-size: 16px;
-      }
-      .kind-photo::before {
-        top: 14px;
       }
       .photo {
         display: block;
         position: relative;
         border: 0;
         padding: 0;
-        margin: 6px 0 4px;
+        margin: 6px 0;
         background: var(--secondary-background-color);
         border-radius: 12px;
         overflow: hidden;
         cursor: zoom-in;
-        width: min(100%, 360px);
-        max-height: 360px;
+        width: 100%;
+        max-height: 420px;
+      }
+      /* In a card of its own the photo goes from edge to edge. */
+      ul.card .photo {
+        width: calc(100% + 24px);
+        margin: -4px -12px 4px;
+        border-radius: 0;
       }
       .photo.video .live {
         position: absolute;
@@ -826,14 +498,13 @@ export class JuniorJournal extends LitElement {
         gap: 5px;
         padding: 3px 8px;
         border-radius: 999px;
-        font-size: 11px;
+        font-size: 12px;
         font-weight: 700;
-        letter-spacing: 0.05em;
         color: #fff;
         background: rgba(0, 0, 0, 0.55);
         pointer-events: none;
       }
-      .photo.video .live .dot {
+      .photo.video .rec {
         width: 7px;
         height: 7px;
         border-radius: 50%;
@@ -877,57 +548,26 @@ export class JuniorJournal extends LitElement {
         --icon-button-size: 44px;
         --icon-size: 30px;
       }
-      .fold {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        width: 100%;
-        border: 1px dashed var(--divider-color);
-        background: none;
-        border-radius: 12px;
-        padding: 8px 12px;
-        margin-top: 6px;
-        color: var(--primary-color);
-        font: inherit;
-        font-size: 14px;
-        cursor: pointer;
-      }
-      .fold .count {
-        color: var(--secondary-text-color);
-        font-size: 13px;
-      }
-      .fold .chev {
-        margin-left: auto;
-      }
-      .fold:hover {
-        background: var(--secondary-background-color);
-      }
       .uploading {
-        font-size: 13px;
+        font-size: var(--f2);
         color: var(--secondary-text-color);
         display: flex;
         align-items: center;
         gap: 8px;
+        padding: 6px 0;
       }
       .drophint {
         display: none;
       }
-      :host([dropping]) .note {
-        border-style: dashed;
-        border-width: 2px;
-        border-color: var(--primary-color);
-      }
       :host([dropping]) .drophint {
         display: block;
         text-align: center;
-        font-size: 14px;
+        font-size: var(--f2);
         color: var(--primary-color);
-        padding: 6px 0;
-      }
-      @media (max-width: 480px) {
-        .addlabel {
-          display: none;
-        }
+        border: 2px dashed var(--primary-color);
+        border-radius: 12px;
+        padding: 16px;
+        margin-bottom: 8px;
       }
     `,
   ];

@@ -1,35 +1,27 @@
-// Rhythm tab: one row per day, newest first, in weeks. Each row is a 24 h strip: sleep (night
-// sleep darker than naps) and feeds in one lane at the same height (feeds on top; breast feeds
-// marked L, R or B), diapers as circles above it (wet, poopy, or half and half), with the day's
-// totals and journal. Scrolling down loads older days (`babylog/days` pages) until the start of
-// the log; clicking a row opens that day's Day tab.
+// Rhythm tab: one row per day, newest first, a card per week. Each row is a 24 h strip (sleeps as bars
+// with the feeds as dots on them, diapers as smaller dots below) with the day's totals and journal.
+// Scrolling down loads older days (`babylog/days` pages); a tap on a row opens its Day tab.
 //
 // The strips use percentage coordinates (not a scaled viewBox) so they keep a fixed height on any
 // width and markers stay round.
 
+import { mdiCounter } from "@mdi/js";
 import { css, html, nothing, svg, type SVGTemplateResult, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 
 import { addDays, clock, isoWeek, weekday } from "../kit/dates.js";
 import "../kit/ha/button.js";
-import { baseStyles, C, day, errMsg, FEED_LABEL, hm, JuniorTab, legend, nowMinutes, pad, spinner, today } from "./common.js";
+import { baseStyles, C, day, errMsg, FEED_LABEL, hm, ICON, icon, JuniorTab, largeText, legend, nowMinutes, pad, spinner, today } from "./common.js";
 import type { DayStats, DaysPage } from "./types.js";
 
 const PAGE = 14;
 export const pct = (min: number): string => `${((Math.min(Math.max(min, 0), 1440) / 1440) * 100).toFixed(3)}%`;
 export const width = (a: number, b: number): string => `${(((Math.min(b, 1440) - Math.max(a, 0)) / 1440) * 100).toFixed(3)}%`;
-/** Minutes as "h:mm" (the totals' sleep). */
-export const hmm = (min: number | null | undefined): string => {
-  const m = Math.round(min ?? 0);
-  return `${Math.floor(m / 60)}:${pad(m % 60)}`;
-};
 const toMin = (t: string): number => {
   const [a, b] = t.split(":").map(Number);
   return a * 60 + b;
 };
 
-// Strip lanes (px from the top of a 44 px strip): diapers on top, then sleep and feeds sharing one.
-const LANE = { diaper: [0, 9], main: [13, 41] } as const;
 const SIDE: Record<string, string> = { left: "L", right: "R", breast: "B" };
 
 /** Splits a sleep (minutes) at the night's end and start: [from, to, night?] parts. */
@@ -159,31 +151,39 @@ export class RhythmTab extends JuniorTab {
     if (!this.ctx) return nothing;
     if (this._message) return html`<div class="card msg">${this._message}</div>`;
     const days = [...this._days.values()].sort((a, b) => (a.date < b.date ? 1 : -1));
-    const hours = [0, 3, 6, 9, 12, 15, 18, 21, 24].map(
-      (h) => html`<span style="left:${pct(h * 60)}" class=${h === 0 ? "first" : h === 24 ? "last" : ""}>${pad(h % 24)}</span>`,
-    );
-    return html`<div class="card rhythm">
-      <div class="top">
-        ${legend([
-          ["Night sleep", C.night],
-          ["Nap", C.sleep],
-          ["Feed", C.bottle],
-          ["Wet", C.wet],
-          ["Poopy", C.poopy],
-        ])}
-      </div>
-      <div class="axis grid-row">
-        <div class="date"></div>
-        <div class="hours">${hours}</div>
-        <div class="tot head-tot">
-          <span title="Milk">mL</span><span title="Sleep">Sleep</span><span title="Feeds">Feeds</span><span title="Wet diapers">Wet</span><span title="Poopy diapers">Poopy</span>
-        </div>
-        <div class="notes head-notes">Journal</div>
-      </div>
-      <div id="rows">${repeat(days, (d) => d.date, (d) => this._row(d))}</div>
+    const weeks = new Map<string, DayStats[]>(); // by their Monday
+    for (const d of days) {
+      const monday = addDays(d.date, -weekday(d.date));
+      weeks.set(monday, [...(weeks.get(monday) ?? []), d]);
+    }
+    this.toggleAttribute("large-text", largeText(this.ctx));
+    return html`<div class="rhythm">
+      ${legend([
+        ["Night sleep", C.night],
+        ["Nap", C.sleep],
+        ["Feed", C.bottle],
+        ["Wet", C.wet],
+        ["Poopy", C.poopy],
+      ])}
+      ${repeat(weeks, ([monday]) => monday, ([monday, ds]) => this._week(monday, ds))}
       <div id="foot" class="foot">${this._footer()}</div>
       <div id="sentinel"></div>
     </div>`;
+  }
+
+  _week(monday: string, days: DayStats[]): TemplateResult {
+    const lang = this.ctx!.lang;
+    const f: Intl.DateTimeFormatOptions = { day: "numeric", month: "short" };
+    const hours = [0, 6, 12, 18, 24].map(
+      (h) => html`<span style="left:${pct(h * 60)}" class=${h === 0 ? "first" : h === 24 ? "last" : ""}>${pad(h % 24)}</span>`,
+    );
+    return html`<section>
+      <h2 class="week">Week ${isoWeek(monday)}<small>${day(monday, lang, f)} – ${day(addDays(monday, 6), lang, f)}</small></h2>
+      <div class="card">
+        <div class="axis grid-row"><div class="hours">${hours}</div></div>
+        ${repeat(days, (d) => d.date, (d) => this._row(d))}
+      </div>
+    </section>`;
   }
 
   _label(date: string): { main: string; sub: string } {
@@ -197,14 +197,12 @@ export class RhythmTab extends JuniorTab {
 
   _strip(d: DayStats, isToday: boolean): SVGTemplateResult[] {
     const ns = toMin(this._night.start), ne = toMin(this._night.end);
-    const [la, lb] = LANE.main;
+    // From the top of a 44 px strip: sleeps with the feeds on them, then diapers.
+    const lane = { y: 6, h: 16, diaper: 34 };
     const parts: SVGTemplateResult[] = [
       svg`<rect x="0" y="0" width=${pct(ne)} height="100%" class="nightbg"/>`,
       svg`<rect x=${pct(ns)} y="0" width=${width(ns, 1440)} height="100%" class="nightbg"/>`,
-      svg`<rect x="0" y=${la} height=${lb - la} width="100%" rx="1" class="lanebg"/>`,
     ];
-    for (let h = 3; h < 24; h += 3)
-      parts.push(svg`<line x1=${pct(h * 60)} x2=${pct(h * 60)} y1="0" y2="100%" class="tick${h % 6 ? "" : " major"}"/>`);
     const now = nowMinutes();
     const sleeps: SVGTemplateResult[] = [], feeds: SVGTemplateResult[] = [];
     for (const sg of d.segments ?? []) {
@@ -213,32 +211,29 @@ export class RhythmTab extends JuniorTab {
       if (sg.kind === "sleep") {
         // Night parts (before the night's end, after its start) darker than naps.
         sleeps.push(svg`<g class=${sg.active ? "active" : ""}><title>${tip}</title>${sleepParts(sg.start, end, ns, ne).map(
-          ([a, b, night]) => svg`<rect x=${pct(a)} y=${la} height=${lb - la} width=${width(a, b)} rx="1" fill=${night ? C.night : C.sleep}/>`,
+          ([a, b, night]) => svg`<rect x=${pct(a)} y=${lane.y} height=${lane.h} width=${width(a, b)} rx="6" fill=${night ? C.night : C.sleep}/>`,
         )}</g>`);
       } else {
         // Every feed in the bottle colour; a breast feed carries its side (L, R, B).
         const letter = SIDE[sg.type ?? ""];
-        feeds.push(svg`<svg x=${pct(sg.start)} y=${la} height=${lb - la} width=${width(sg.start, end)} overflow="visible">
-          <rect width="100%" height="100%" rx="1" fill=${C.bottle}/><rect width=${letter ? 11 : 4} height="100%" rx="1" fill=${C.bottle}/>
-          ${letter ? svg`<text x="5.5" y=${(lb - la) / 2 + 4} class="side">${letter}</text>` : nothing}<title>${tip}</title></svg>`);
+        feeds.push(svg`<svg x=${pct(sg.start)} y=${lane.y + lane.h / 2} width="1" height="1" overflow="visible" class="feed">
+          <circle r=${letter ? 7 : 5.5} fill=${C.bottle}/>${letter ? svg`<text y="3.2" class="side">${letter}</text>` : nothing}<title>${tip}</title></svg>`);
       }
     }
     parts.push(...sleeps, ...feeds); // feeds on top of sleep
     for (const e of d.events ?? []) {
       if (e.kind !== "diaper") continue;
       const tip = `Diaper ${clock(e.minute)}: ${[e.wet && "wet", e.pooped && "poopy"].filter(Boolean).join(" + ") || "dry"}`;
-      const [a, b] = LANE.diaper;
-      const rr = 4;
+      const rr = 4.5;
       // A circle: wet, poopy, or both as half and half (wet left, poopy right).
       const dot =
         e.wet && e.pooped
           ? svg`<path d="M0,${-rr} A${rr},${rr} 0 0 0 0,${rr} Z" fill=${C.wet}/><path d="M0,${-rr} A${rr},${rr} 0 0 1 0,${rr} Z" fill=${C.poopy}/>`
           : svg`<circle r=${rr} fill=${e.pooped ? C.poopy : e.wet ? C.wet : "var(--secondary-text-color)"}/>`;
-      parts.push(svg`<svg x=${pct(e.minute)} y=${(a + b) / 2} width="1" height="1" overflow="visible" class="diaper">${dot}<title>${tip}</title></svg>`);
+      parts.push(svg`<svg x=${pct(e.minute)} y=${lane.diaper} width="1" height="1" overflow="visible" class="diaper">${dot}<title>${tip}</title></svg>`);
     }
     if (isToday) {
       const x = pct(now);
-      parts.push(svg`<rect x=${x} y="0" width=${width(now, 1440)} height="100%" class="future"/>`);
       parts.push(svg`<line x1=${x} x2=${x} y1="0" y2="100%" class="now"/>`);
     }
     return parts;
@@ -247,19 +242,13 @@ export class RhythmTab extends JuniorTab {
   _row(d: DayStats): TemplateResult {
     const isToday = d.date === today();
     const { main, sub } = this._label(d.date);
-    const lang = this.ctx!.lang;
-    const zero = html`<span class="zero">0</span>`;
-    const n = (v: number | undefined) => (v ? v : zero);
+    const total = (tint: string, path: string, what: string, v: string | number, cls = "") =>
+      html`<span class="t-${tint} ${cls}${v ? "" : " zero"}" title=${what}>${icon(path)}${v}</span>`;
     const photos = (d.events ?? []).filter((e) => e.kind === "photo").length;
     const notes = (d.events ?? []).filter((e) => e.kind === "comment" && e.comment).sort((a, b) => a.minute - b.minute);
     const notesText = notes.map((e) => `${clock(e.minute)} ${e.comment}`).join("\n");
-    // A week starts above its Sunday (newest first), and above today.
-    const weekTop = weekday(d.date) === 6 || isToday;
-    const monday = addDays(d.date, -weekday(d.date));
-    const f: Intl.DateTimeFormatOptions = { day: "numeric", month: "short" };
-    const weekLabel = `Week ${isoWeek(d.date)} · ${day(monday, lang, f)} – ${day(addDays(monday, 6), lang, f)}`;
     const open = () => this.ctx!.open("day", d.date);
-    return html`<div class="row grid-row${isToday ? " today" : ""}${weekTop ? " weektop" : ""}" data-week=${weekLabel} data-date=${d.date}
+    return html`<div class="row grid-row${isToday ? " today" : ""}" data-date=${d.date}
       role="link" tabindex="0" title="Open ${main} ${sub}" @click=${open}
       @keydown=${(ev: KeyboardEvent) => {
         if (ev.key === "Enter" || ev.key === " ") {
@@ -270,15 +259,16 @@ export class RhythmTab extends JuniorTab {
       <div class="date"><b>${main}</b><span>${sub}</span></div>
       <svg class="strip" preserveAspectRatio="none">${this._strip(d, isToday)}</svg>
       <div class="tot">
-        <span title="Milk"><i style="background:${C.bottle}"></i>${d.milk_ml ? Math.round(d.milk_ml) : zero}<small>mL</small></span>
-        <span title="Sleep"><i style="background:${C.night}"></i>${hmm(d.sleep_min)}</span>
-        <span title="Feeds"><i style="background:${C.bottle}"></i>${n(d.feeds)}</span>
-        <span title="Wet diapers"><i style="background:${C.wet}"></i>${n(d.wet)}</span>
-        <span title="Poopy diapers"><i style="background:${C.poopy}"></i>${n(d.poopy)}</span>
+        ${total("feed", ICON.bottle, "Milk", d.milk_ml ? `${Math.round(d.milk_ml)} mL` : 0)}
+        ${total("feed", mdiCounter, "Feeds", d.feeds ?? 0, "feeds")}
+        ${total("sleep", ICON.sleep, "Sleep", d.sleep_min ? hm(d.sleep_min) : 0)}
+        ${total("wet", ICON.wet, "Wet diapers", d.wet)}
+        ${total("poopy", ICON.poopy, "Poopy diapers", d.poopy)}
       </div>
-      <div class="notes${notes.length || photos ? "" : " none"}" title=${notesText}>${photos
-          ? html`<em class="photos" title="${photos} photo${photos === 1 ? "" : "s"}"><svg viewBox="0 0 16 13" aria-hidden="true"><rect x="0.5" y="2" width="15" height="10.5" rx="2.5"/><rect x="5" y="0.5" width="6" height="3" rx="1"/><circle cx="8" cy="7.2" r="2.6" class="lens"/></svg>${photos}</em>`
-          : nothing}${notes.map((e) => html`<span><time>${clock(e.minute)}</time> ${e.comment}</span> `)}</div>
+      ${notes.length || photos
+        ? html`<div class="notes" title=${notesText}>${icon(notes.length ? ICON.comment : ICON.photo)}
+            <span>${[...notes.map((e) => e.comment), photos ? `${photos} photo${photos === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")}</span></div>`
+        : nothing}
     </div>`;
   }
 
@@ -301,69 +291,42 @@ export class RhythmTab extends JuniorTab {
       :host {
         container-type: inline-size;
       }
-      .rhythm {
-        padding: 12px 16px 8px;
-      }
-      .top {
-        display: flex;
+      .legend {
         justify-content: flex-end;
-        margin-bottom: 6px;
       }
+      .week {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        padding: 4px 12px 8px;
+      }
+      .week small {
+        font-size: var(--f1);
+        font-weight: 400;
+        color: var(--secondary-text-color);
+      }
+      section {
+        margin-bottom: 16px;
+      }
+      .card {
+        padding: 8px 16px 4px;
+      }
+      /* Wide: date, strip, totals and notes side by side. */
       .grid-row {
         display: grid;
-        grid-template-columns: 84px minmax(0, 1fr) auto minmax(140px, 22%);
+        grid-template-columns: 84px minmax(0, 1fr) 330px minmax(120px, 20%);
         align-items: center;
-        column-gap: 12px;
-      }
-      .notes {
-        font-size: 12px;
-        line-height: 1.3;
-        overflow: hidden;
-        display: -webkit-box;
-        -webkit-line-clamp: 2;
-        -webkit-box-orient: vertical;
-        overflow-wrap: anywhere;
-      }
-      .notes time {
-        color: var(--secondary-text-color);
-        font-variant-numeric: tabular-nums;
-        font-size: 11px;
-      }
-      .notes span {
-        margin-right: 8px;
-      }
-      .notes span::before {
-        content: "";
-        display: inline-block;
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: #e9cf6f;
-        margin-right: 5px;
-        vertical-align: 1px;
-      }
-      .head-notes {
-        color: var(--secondary-text-color);
-        font-size: 12px;
-        display: block;
-      }
-      .axis {
-        position: sticky;
-        top: 0;
-        z-index: 2;
-        background: var(--ha-card-background, var(--card-background-color, white));
-        padding: 6px 0 4px;
-        border-bottom: 1px solid var(--divider-color);
-        margin-bottom: 4px;
+        column-gap: 16px;
       }
       .hours {
+        grid-column: 2;
         position: relative;
-        height: 16px;
+        height: calc(var(--f1) + 4px);
       }
       .hours span {
         position: absolute;
         transform: translateX(-50%);
-        font-size: 12px;
+        font-size: calc(var(--f1) - 1px);
         color: var(--secondary-text-color);
       }
       .hours span.first {
@@ -372,120 +335,38 @@ export class RhythmTab extends JuniorTab {
       .hours span.last {
         transform: translateX(-100%);
       }
-      .tot {
-        display: grid;
-        grid-template-columns: 52px 48px 40px 34px 40px;
-        text-align: right;
-        font-size: 13px;
-        font-variant-numeric: tabular-nums;
-      }
-      .side {
-        font-size: 10px;
-        font-weight: 700;
-        fill: #fff;
-        text-anchor: middle;
-        pointer-events: none;
-      }
-      .tot > span {
-        display: inline-flex;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 4px;
-      }
-      .tot small {
-        display: none;
-        font-size: 11px;
-        color: var(--secondary-text-color);
-        margin-left: -2px;
-      }
-      .tot i {
-        width: 8px;
-        height: 8px;
-        border-radius: 2px;
-        display: none;
-        flex: none;
-      }
-      .head-tot {
-        color: var(--secondary-text-color);
-        font-size: 12px;
-      }
-      .zero {
-        color: var(--disabled-text-color, var(--secondary-text-color));
-      }
       .row {
-        padding: 5px 0;
-        border-radius: 2px;
+        padding: 8px 0;
         cursor: pointer;
         outline: none;
-        position: relative;
       }
-      #rows .row:nth-child(even) {
-        background: color-mix(in srgb, var(--secondary-background-color) 45%, transparent);
+      .row + .row {
+        border-top: 1px solid var(--divider-color);
       }
-      .row.weektop {
-        margin-top: 26px;
-      }
-      .row.weektop::before {
-        content: attr(data-week);
-        position: absolute;
-        left: 4px;
-        right: 0;
-        top: -22px;
-        font-size: 12px;
-        font-weight: 500;
-        color: var(--secondary-text-color);
-        border-bottom: 1px solid var(--divider-color);
-        padding-bottom: 3px;
-      }
-      #rows .row.weektop:first-child {
-        margin-top: 22px;
-      }
-      .row:hover,
-      .row:focus-visible {
-        background: var(--secondary-background-color);
+      @media (hover: hover) {
+        .row:hover .date b {
+          color: var(--primary-color);
+        }
       }
       .row:focus-visible {
-        box-shadow: 0 0 0 2px var(--primary-color) inset;
+        box-shadow: 0 0 0 2px var(--primary-color);
+        border-radius: 4px;
       }
       .date {
         display: flex;
         flex-direction: column;
-        line-height: 1.15;
-        font-size: 13px;
-        padding-left: 4px;
+        line-height: 1.25;
       }
       .date b {
+        font-size: var(--f2);
         font-weight: 500;
       }
       .date span {
         color: var(--secondary-text-color);
-        font-size: 12px;
+        font-size: var(--f1);
       }
       .today .date b {
         color: var(--primary-color);
-      }
-      .notes .photos {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        vertical-align: 1px;
-        margin-right: 8px;
-        padding: 0 7px 0 6px;
-        border-radius: 10px;
-        font-style: normal;
-        font-size: 11px;
-        font-weight: 500;
-        line-height: 16px;
-        color: #fff;
-        background: #6fa8dc;
-      }
-      .notes .photos svg {
-        width: 12px;
-        height: 10px;
-        fill: currentColor;
-      }
-      .notes .photos .lens {
-        fill: #6fa8dc;
       }
       .strip {
         width: 100%;
@@ -493,85 +374,99 @@ export class RhythmTab extends JuniorTab {
         display: block;
         overflow: visible;
       }
-      .lanebg {
-        fill: var(--secondary-background-color);
-        opacity: 0.6;
+      .feed circle {
+        stroke: var(--card-background-color);
+        stroke-width: 1.5;
       }
-      .tick {
-        stroke: var(--divider-color);
-        stroke-width: 1;
-        opacity: 0.55;
-      }
-      .tick.major {
-        opacity: 1;
+      .side {
+        font-size: 9px;
+        font-weight: 700;
+        fill: #fff;
+        text-anchor: middle;
+        pointer-events: none;
       }
       g.active rect {
         opacity: 0.75;
       }
-      .future {
-        fill: var(--card-background-color, white);
-        opacity: 0.45;
+      .tot {
+        display: grid;
+        grid-template-columns: 80px 46px 88px 40px 40px;
+        gap: 9px;
+        font-size: calc(var(--f2) - 1px);
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .tot > span {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .tot .icon {
+        width: 19px;
+        height: 19px;
+        color: var(--tint-text);
+      }
+      .tot .zero {
+        color: var(--secondary-text-color);
+        font-weight: 400;
+      }
+      .notes {
+        display: flex;
+        gap: 6px;
+        font-size: var(--f1);
+        line-height: 1.35;
+        color: var(--secondary-text-color);
+      }
+      .notes .icon {
+        width: 18px;
+        height: 18px;
+      }
+      .notes span {
+        overflow: hidden;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow-wrap: anywhere;
       }
       .foot {
         text-align: center;
         color: var(--secondary-text-color);
-        font-size: 13px;
-        padding: 12px 0 6px;
+        font-size: var(--f1);
+        padding: 4px 0 6px;
         min-height: 20px;
       }
       #sentinel {
         height: 1px;
       }
-      @container (max-width: 640px) {
-        .rhythm {
-          padding: 10px 10px 6px;
+      @container (max-width: 860px) {
+        .legend,
+        .tot .feeds {
+          display: none;
         }
-        .top {
-          justify-content: flex-start;
+        .card {
+          padding: 8px 12px 2px;
         }
         .grid-row {
           grid-template-columns: minmax(0, 1fr);
-          row-gap: 3px;
+          row-gap: 7px;
         }
-        .axis .date,
-        .head-tot,
-        .head-notes {
-          display: none;
+        .hours {
+          grid-column: 1;
         }
         .row {
-          grid-template-columns: auto minmax(0, 1fr);
-          padding: 6px 2px;
+          padding: 9px 0 12px;
         }
         .row .date {
           flex-direction: row;
-          gap: 6px;
+          justify-content: space-between;
           align-items: baseline;
-          padding-left: 2px;
         }
-        .row .strip {
-          grid-column: 1 / -1;
-          grid-row: 2;
-          height: 44px;
-        }
-        .row .tot {
+        .tot {
           display: flex;
-          justify-content: flex-end;
-          gap: 9px;
-          font-size: 12px;
-        }
-        .tot i {
-          display: inline-block;
-        }
-        .tot small {
-          display: inline;
-        }
-        .row .notes {
-          grid-column: 1 / -1;
-          grid-row: 3;
-          padding-left: 2px;
-        }
-        .row .notes.none {
-          display: none;
+          justify-content: space-between;
+          gap: 6px;
+          max-width: 480px;
         }
       }
     `,

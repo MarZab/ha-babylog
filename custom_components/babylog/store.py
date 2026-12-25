@@ -59,7 +59,7 @@ _LOGGER = logging.getLogger(__name__)
 
 FEED_KINDS = (KIND_FEEDING, KIND_BOTTLE)
 # Per-baby panel settings and their defaults.
-BABY_SETTINGS: dict[str, Any] = {"breastfeeding": True}
+BABY_SETTINGS: dict[str, Any] = {"breastfeeding": True, "large_text": True}
 # What the prediction looks back on (predict.py drops anything older).
 PREDICT_DAYS = HISTORY_DAYS
 

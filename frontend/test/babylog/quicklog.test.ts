@@ -1,11 +1,11 @@
-// <junior-quicklog>: the pure button/amount logic, and the writes each tap makes.
+// The Day rows' buttons (quicklog.ts): the pure button/amount logic, and the writes each tap makes.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setTimeZone } from "../../src/babylog/common.js";
-import "../../src/babylog/quicklog.js";
+import "../../src/babylog/stats.js";
 import {
-  diaperMode, justStarted, justStopped, liveDur, type JuniorQuicklog, mode, nextDiaperAt, recentDiaper, running, toNext, topValues,
+  diaperMode, justStarted, justStopped, type JuniorQuicklog, mode, nextDiaperAt, recentDiaper, running, toNext, topValues,
 } from "../../src/babylog/quicklog.js";
 
 const FEED = ["bottle", "feeding"];
@@ -74,12 +74,6 @@ describe("quick-log helpers", () => {
     expect(topValues([120, 120, 150], 4)).toEqual([120, 150]);
   });
 
-  it("formats a live duration", () => {
-    expect(liveDur(48)).toBe("0:48");
-    expect(liveDur(32 * 60 + 10)).toBe("32:10");
-    expect(liveDur(3600 + 24 * 60)).toBe("1h 24m");
-  });
-
   it("estimates the next diaper from the recent interval", () => {
     const t = (hhmm: string): number => new Date(`2026-12-02T${hhmm}:00Z`).getTime();
     // newest-first, ~1 h apart → next is one hour past the latest
@@ -112,27 +106,30 @@ afterEach(() => {
 
 async function ql(entries: Entry[], handlers: Record<string, (m: Record<string, unknown>) => unknown> = {}): Promise<JuniorQuicklog> {
   ctx = fakeCtx({ "babylog/entry/add": () => ({}), "babylog/entry/update": () => ({}), "babylog/entry/delete": () => ({ removed: 1 }), ...handlers });
-  const el = await mount<JuniorQuicklog>("junior-quicklog", { ctx, day: day(entries) });
+  const el = await mount<JuniorQuicklog>("junior-stats", { ctx, day: day(entries) });
   await settle(el);
   return el;
 }
 
-const labels = (el: JuniorQuicklog): string[] => $$(el, ".ql .lab").map(text);
+// What each button does in full (its aria-label), and the word on it.
+const labels = (el: JuniorQuicklog): string[] => $$(el, ".act").map((b) => b.getAttribute("aria-label")!);
+const words = (el: JuniorQuicklog): string[] => $$(el, ".act .lab").map(text);
 
-describe("junior-quicklog buttons", () => {
+describe("the Day rows' buttons", () => {
   it("shows the resting labels and starts a feed / sleep / diaper", async () => {
     const el = await ql([]);
     expect(labels(el)).toEqual(["Start feeding", "Start sleep", "Wet diaper", "Poopy diaper"]);
+    expect(words(el)).toEqual(["Start", "Start", "Wet", "Poopy"]);
 
-    $<HTMLButtonElement>(el, ".ql.feed")!.click();
+    $<HTMLButtonElement>(el, ".act.feed")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/add")).toEqual([{ baby_id: "b1", kind: "bottle" }]);
 
-    $<HTMLButtonElement>(el, ".ql.sleep")!.click();
+    $<HTMLButtonElement>(el, ".act.sleep")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/add").at(-1)).toEqual({ baby_id: "b1", kind: "sleep" });
 
-    $<HTMLButtonElement>(el, ".ql.wet")!.click();
+    $<HTMLButtonElement>(el, ".act.wet")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/add").at(-1)).toEqual({ baby_id: "b1", kind: "diaper", wet: true, pooped: false });
   });
@@ -144,12 +141,12 @@ describe("junior-quicklog buttons", () => {
     ]);
     expect(labels(el)[0]).toBe("Start feeding"); // nothing running — a plain Start label
 
-    $<HTMLButtonElement>(el, ".ql.feed")!.click();
+    $<HTMLButtonElement>(el, ".act.feed")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "F", end: null });
     expect(callsOf(ctx, "babylog/entry/add")).toEqual([]); // no new entry
 
-    $<HTMLButtonElement>(el, ".ql.sleep")!.click();
+    $<HTMLButtonElement>(el, ".act.sleep")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "S", end: null });
   });
@@ -160,7 +157,7 @@ describe("junior-quicklog buttons", () => {
 
     let req: EntryRequest | null = null;
     el.addEventListener("entry-edit", (e) => (req = (e as CustomEvent<EntryRequest>).detail));
-    $<HTMLButtonElement>(el, ".ql.feed")!.click();
+    $<HTMLButtonElement>(el, ".act.feed")!.click();
     await settle(el);
     expect(req).toMatchObject({ kind: "bottle", mode: "edit", quick: true, endNow: true, title: "How much did he eat?" });
     expect(req!.entry?.id).toBe("F");
@@ -171,7 +168,7 @@ describe("junior-quicklog buttons", () => {
     const el = await ql([entry({ id: "S", kind: "sleep", end: null, at: "2026-12-02T14:59:00+00:00" })]);
     let req: EntryRequest | null = null;
     el.addEventListener("entry-edit", (e) => (req = (e as CustomEvent<EntryRequest>).detail));
-    $<HTMLButtonElement>(el, ".ql.sleep")!.click();
+    $<HTMLButtonElement>(el, ".act.sleep")!.click();
     await settle(el);
     expect(req).toMatchObject({ kind: "sleep", mode: "edit", quick: true, endNow: true });
     expect(callsOf(ctx, "babylog/entry/update")).toEqual([]); // not stopped until the sheet saves
@@ -180,23 +177,24 @@ describe("junior-quicklog buttons", () => {
   it("stops a long-running sleep straight away, no sheet", async () => {
     const el = await ql([entry({ id: "S", kind: "sleep", end: null, at: "2026-12-02T13:36:00+00:00" })]);
     expect(labels(el)[1]).toBe("Stop sleep");
-    $<HTMLButtonElement>(el, ".ql.sleep")!.click();
+    $<HTMLButtonElement>(el, ".act.sleep")!.click();
     await settle(el);
     expect($(el, ".sheet")).toBeNull();
-    expect(callsOf(ctx, "babylog/entry/update")[0]).toMatchObject({ entry_id: "S" });
+    expect(callsOf(ctx, "babylog/entry/update")[0]).toEqual({ baby_id: "b1", entry_id: "S", end: "2026-12-02T15:00" });
   });
 
   it("clears / adds to a recent diaper, with a toast to undo a clear", async () => {
     const el = await ql([entry({ id: "D", kind: "diaper", wet: true, pooped: false, text: "rash", at: "2026-12-02T14:56:00+00:00" })]);
-    expect(labels(el).slice(2)).toEqual(["Clear wet", "Add poopy"]);
+    expect(labels(el).slice(2)).toEqual(["Clear wet from the 02:56 PM diaper", "Add poopy to the 02:56 PM diaper"]);
+    expect(words(el).slice(2)).toEqual(["Clear", "Add"]);
 
     // Add poopy to the same diaper.
-    $<HTMLButtonElement>(el, ".ql.poopy")!.click();
+    $<HTMLButtonElement>(el, ".act.poopy")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "D", pooped: true });
 
     // Clear wet: a wet-only diaper is deleted, and a toast offers undo.
-    $<HTMLButtonElement>(el, ".ql.wet")!.click();
+    $<HTMLButtonElement>(el, ".act.wet")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/delete").at(-1)).toEqual({ baby_id: "b1", entry_id: "D" });
     const shown = await toast();
@@ -209,7 +207,7 @@ describe("junior-quicklog buttons", () => {
 
   it("undoes clearing one side of a diaper, also while another button is writing", async () => {
     const el = await ql([entry({ id: "D", kind: "diaper", wet: true, pooped: true, at: "2026-12-02T14:56:00+00:00" })]);
-    $<HTMLButtonElement>(el, ".ql.poopy")!.click();
+    $<HTMLButtonElement>(el, ".act.poopy")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "D", pooped: false });
     const shown = await toast();
@@ -222,7 +220,7 @@ describe("junior-quicklog buttons", () => {
 
   it("says once, in the toast, why an undo failed", async () => {
     const el = await ql([entry({ id: "D", kind: "diaper", wet: true, pooped: false, at: "2026-12-02T14:56:00+00:00" })]);
-    $<HTMLButtonElement>(el, ".ql.wet")!.click();
+    $<HTMLButtonElement>(el, ".act.wet")!.click();
     await settle(el);
     const shown = await toast();
     ctx.ws = (() => Promise.reject({ code: "failed", message: "The database is closed" })) as TestCtx["ws"];
@@ -250,13 +248,13 @@ describe("junior-quicklog buttons", () => {
 
     let req: EntryRequest | null = null;
     el.addEventListener("entry-edit", (e) => (req = (e as CustomEvent<EntryRequest>).detail));
-    $<HTMLButtonElement>(el, ".ql.feed")!.click();
+    $<HTMLButtonElement>(el, ".act.feed")!.click();
     await settle(el);
     expect(req!.entry?.id).toBe("F");
 
-    $<HTMLButtonElement>(el, ".ql.sleep")!.click();
+    $<HTMLButtonElement>(el, ".act.sleep")!.click();
     await settle(el);
-    expect(callsOf(ctx, "babylog/entry/update")[0]).toMatchObject({ entry_id: "N" });
+    expect(callsOf(ctx, "babylog/entry/update")[0]).toEqual({ baby_id: "b1", entry_id: "N", end: "2026-12-02T00:05" });
     expect(callsOf(ctx, "babylog/entry/add")).toEqual([]);
   });
 
@@ -265,11 +263,11 @@ describe("junior-quicklog buttons", () => {
       entry({ id: "F", at: "2026-12-01T23:40:00+00:00", end: "2026-12-02T00:04:30+00:00" }),
       entry({ id: "D", kind: "diaper", wet: true, pooped: false, at: "2026-12-01T23:57:00+00:00" }),
     ]);
-    expect(labels(el)).toEqual(["Start feeding", "Start sleep", "Clear wet", "Add poopy"]);
-    $<HTMLButtonElement>(el, ".ql.poopy")!.click();
+    expect(labels(el)).toEqual(["Start feeding", "Start sleep", "Clear wet from the 11:57 PM diaper", "Add poopy to the 11:57 PM diaper"]);
+    $<HTMLButtonElement>(el, ".act.poopy")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "D", pooped: true });
-    $<HTMLButtonElement>(el, ".ql.feed")!.click();
+    $<HTMLButtonElement>(el, ".act.feed")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "F", end: null });
   });

@@ -16,7 +16,7 @@ store, so every change is a new version and the old one stays in history;
 `at` without a zone is Home Assistant's local time):
 - `babylog/comment/add`, `babylog/comment/update`, `babylog/comment/delete`
 - `babylog/baby/settings`: a baby's panel settings (breastfeeding: show
-  breast feeds in the add forms)
+  breast feeds in the add forms; large_text: larger text)
 - `babylog/entry/add`, `babylog/entry/update`, `babylog/entry/delete`: any
   kind (feeds, bottles, sleeps, diapers, notes)
 
@@ -54,7 +54,7 @@ from .predict import FORECAST_HOURS, forecast, predict
 from .record import Record, as_utc
 from .services import get_store, resolve_baby
 from .stats import compute_stats, stats_range
-from .store import PREDICT_DAYS, BabyLogStore
+from .store import BABY_SETTINGS, PREDICT_DAYS, BabyLogStore
 
 MAX_TEXT = 4000
 TOTAL_KEYS = (
@@ -736,6 +736,7 @@ async def ws_entry_delete(
         vol.Required("type"): "babylog/baby/settings",
         vol.Optional("baby_id"): cv.string,
         vol.Optional("breastfeeding"): cv.boolean,
+        vol.Optional("large_text"): cv.boolean,
     }
 )
 async def ws_baby_settings(
@@ -745,7 +746,7 @@ async def ws_baby_settings(
     if (found := _baby(connection, msg)) is None:
         return
     store, baby_id = found
-    changes = {k: msg[k] for k in ("breastfeeding",) if k in msg}
+    changes = {k: msg[k] for k in BABY_SETTINGS if k in msg}
     connection.send_result(
         msg["id"], {"settings": await store.async_set_baby_settings(baby_id, changes)}
     )

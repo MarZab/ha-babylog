@@ -6,10 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTimeZone } from "../../src/babylog/common.js";
 import "../../src/babylog/entry-sheet.js";
 import { datePart, type JuniorEntrySheet, median, parseClock, roundStep, timePart, withDate, withTime } from "../../src/babylog/entry-sheet.js";
-import type { EntryRequest } from "../../src/babylog/entry-open.js";
+import type { AddRequest, EntryRequest } from "../../src/babylog/entry-open.js";
 import type { Entry } from "../../src/babylog/types.js";
 import { mount, settle } from "../kit/fake-hass.js";
-import { $, $$, callsOf, fakeCtx, text, toast, type TestCtx } from "./ctx.js";
+import { $, $$, callsOf, fakeCtx, leave, text, toast, type TestCtx } from "./ctx.js";
 
 const NOW = new Date("2026-12-02T15:00:00Z");
 
@@ -55,7 +55,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-async function sheet(req: EntryRequest, handlers: Record<string, (m: Record<string, unknown>) => unknown> = {}): Promise<JuniorEntrySheet> {
+async function sheet(req: EntryRequest | AddRequest, handlers: Record<string, (m: Record<string, unknown>) => unknown> = {}): Promise<JuniorEntrySheet> {
   ctx = fakeCtx({
     "babylog/entry/add": () => ({}),
     "babylog/entry/update": () => ({}),
@@ -113,12 +113,12 @@ describe("junior-entry-sheet", () => {
     expect(add.end).toBe("2026-12-02T15:15"); // start + the 15-min median
   });
 
-  it("picks an amount, hiding the usual-amounts once set", async () => {
+  it("picks a usual amount, which is marked", async () => {
     const el = await sheet({ kind: "bottle", mode: "add", day: "2026-12-02" }, BOTTLES);
     $$<HTMLButtonElement>(el, ".pick")[1]!.click(); // 150
     await settle(el);
     expect(text($(el, ".num"))).toContain("150");
-    expect($$(el, ".pick")).toHaveLength(0); // the picks are gone once a value is chosen
+    expect($$(el, ".pick.on").map(text)).toEqual(["150"]);
   });
 
   it("edits a sleep, saving its start and end back", async () => {
@@ -168,7 +168,7 @@ describe("junior-entry-sheet", () => {
     expect($<HTMLInputElement>(el, "input.valedit")!.value).toBe("120");
     await typeIn(el, "95");
     expect(text($(el, ".num"))).toContain("95");
-    expect($$(el, ".pick")).toHaveLength(0); // a typed amount counts as chosen
+    expect($$(el, ".pick.on")).toHaveLength(0); // not one of the usual ones
 
     press(spin(el, "Amount in millilitres"), 16); // two 8-px steps up
     await settle(el);
@@ -340,9 +340,345 @@ describe("junior-entry-sheet", () => {
     expect(changed).not.toHaveBeenCalled();
   });
 
+  it("asks what to add, then opens that form for the day", async () => {
+    const el = await sheet({ choose: true, day: "2026-12-01" });
+    const dialog = $(el, "ha-adaptive-dialog");
+    $<HTMLButtonElement>(el, '.kind[data-kind="diaper"]')!.click();
+    await settle(el);
+    expect(text($(el, "h3"))).toBe("New diaper");
+    expect($(el, "ha-adaptive-dialog")).toBe(dialog); // it stays up
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/add")[0]).toMatchObject({ kind: "diaper", at: "2026-12-01T12:00" });
+  });
+
+  it("does not offer a breast feed when the baby is not breastfed", async () => {
+    const el = await sheet({ choose: true });
+    expect($$(el, ".kind").map((k) => k.dataset.kind)).toEqual(["comment", "bottle", "feeding", "sleep", "diaper"]);
+    el.ctx = { ...ctx, baby: { ...ctx.baby!, settings: { breastfeeding: false } } };
+    await settle(el);
+    expect($$(el, ".kind").map((k) => k.dataset.kind)).toEqual(["comment", "bottle", "sleep", "diaper"]);
+  });
+
+  it("shows an entry's note at once, and one without it on request", async () => {
+    const entry: Entry = { id: "d1", kind: "diaper", at: "2026-12-02T12:00:00+00:00", date: "2026-12-02", wet: true, text: "rash" };
+    const el = await sheet({ kind: "diaper", mode: "edit", entry });
+    expect($<HTMLElement & { value: string }>(el, ".note")!.value).toBe("rash");
+    expect(customElements.get("wa-textarea")).toBeTruthy(); // the field is there, not just its tag
+    el.open({ kind: "diaper", mode: "add" });
+    await settle(el);
+    expect($(el, ".note")).toBeNull();
+    $<HTMLElement>(el, ".more-btn")!.click();
+    await settle(el);
+    expect($(el, ".note")).not.toBeNull();
+  });
+
+  it("says when the entry is gone", async () => {
+    const entry: Entry = { id: "d1", kind: "diaper", at: "2026-12-02T12:00:00+00:00", date: "2026-12-02", wet: true };
+    const el = await sheet({ kind: "diaper", mode: "edit", entry }, {
+      "babylog/entry/update": () => {
+        throw { code: "not_found", message: "gone" };
+      },
+    });
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    expect(text($(el, ".err"))).toBe("This entry no longer exists (deleted in the app?).");
+  });
+
+  it("adds picked photos on Save, the text as their caption; a failed one stays", async () => {
+    const el = await sheet({ kind: "comment", mode: "add", day: "2026-12-02" });
+    const sent: URLSearchParams[] = [];
+    let ok = false;
+    ctx.hass.fetchWithAuth = vi.fn(async (url: string) => {
+      sent.push(new URL(url, "http://ha").searchParams);
+      const good = ok || sent.length === 1;
+      return new Response(JSON.stringify(good ? {} : { message: "Too big" }), { status: good ? 200 : 413 });
+    }) as never;
+    const file = (name: string) => new File(["x"], name, { type: "image/jpeg" });
+    el._pick(el._form!, [file("a.jpg"), file("b.jpg")]);
+    el._set({ text: "Snow" });
+    await settle(el);
+    expect($$(el, ".photo-tile")).toHaveLength(2);
+    expect(sent).toEqual([]); // nothing until Save
+
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await vi.waitFor(() => expect($(el, ".err")).not.toBeNull());
+    expect(text($(el, ".err"))).toBe("b.jpg: Too big");
+    expect($$(el, ".photo-tile")).toHaveLength(1);
+    ok = true;
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await vi.waitFor(() => expect($(el, ".sheet")).toBeNull());
+    expect(sent.map((d) => d.get("caption"))).toEqual(["Snow", "Snow", "Snow"]);
+    const ids = sent.map((d) => d.get("id"));
+    expect(ids[0]).toMatch(/^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/);
+    expect(ids[2]).toBe(ids[1]); // the same photo again: the server keeps one
+    expect(ids[1]).not.toBe(ids[0]);
+    expect(callsOf(ctx, "babylog/entry/add")).toEqual([]); // no note besides
+  });
+
+  /** A sheet for a note, its uploads answered by the test, one after the other. */
+  async function uploads(): Promise<{ el: JuniorEntrySheet; sent: string[]; answer: (ok?: boolean) => Promise<void> }> {
+    const el = await sheet({ kind: "comment", mode: "add", day: "2026-12-02" });
+    const sent: string[] = [];
+    const waiting: ((r: Response) => void)[] = [];
+    ctx.hass.fetchWithAuth = vi.fn((_url: string, init?: RequestInit) => {
+      sent.push((init!.body as File).name);
+      return new Promise<Response>((resolve) => waiting.push(resolve));
+    }) as never;
+    const answer = async (ok = true): Promise<void> => {
+      await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+      waiting.shift()!(new Response(JSON.stringify(ok ? {} : { message: "Too big" }), { status: ok ? 200 : 413 }));
+      await settle(el);
+    };
+    return { el, sent, answer };
+  }
+  const jpg = (name: string): File => new File(["x"], name, { type: "image/jpeg" });
+  const closed = (el: JuniorEntrySheet) => vi.waitFor(() => expect($(el, ".sheet")).toBeNull());
+
+  it("keeps an upload that fails after closing apart from the next entry, and shows it again", async () => {
+    const { el, sent, answer } = await uploads();
+    el._pick(el._form!, [jpg("a.jpg")]);
+    el._set({ text: "Snow" });
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    await leave(el); // it goes on: nothing to ask
+    await closed(el);
+
+    el.open({ kind: "bottle", mode: "add" });
+    await answer(false);
+    expect(text($(el, "h3"))).toBe("New bottle");
+    expect($(el, ".err")).toBeNull();
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/add")).toMatchObject([{ kind: "bottle" }]);
+    expect(sent).toEqual(["a.jpg"]);
+
+    await vi.waitFor(() => expect(text($(el, "h3"))).toBe("New note")); // back, with everything
+    expect(text($(el, ".err"))).toBe("a.jpg: Too big");
+    expect($$(el, ".photo-tile")).toHaveLength(1);
+    expect($<HTMLElement & { value: string }>(el, ".note")!.value).toBe("Snow");
+  });
+
+  it("an upload that ends after closing reloads the list and leaves the next entry open", async () => {
+    const { el, answer } = await uploads();
+    const changed = vi.fn();
+    el.addEventListener("journal-changed", changed);
+    el._pick(el._form!, [jpg("a.jpg")]);
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    $<HTMLElement>(el, ".x")!.click();
+    await closed(el);
+    el.open({ kind: "comment", mode: "add" });
+    el._pick(el._form!, [jpg("b.jpg")]);
+    el._set({ text: "Second" });
+    await answer();
+    expect(changed).toHaveBeenCalledOnce();
+    await new Promise((r) => setTimeout(r, 260)); // longer than closing takes
+    expect($<HTMLElement & { value: string }>(el, ".note")!.value).toBe("Second");
+    expect($$(el, ".photo-tile")).toHaveLength(1);
+  });
+
+  it("sends every picked photo, also when tiles are tapped meanwhile", async () => {
+    const { el, sent, answer } = await uploads();
+    el._pick(el._form!, [jpg("a.jpg"), jpg("b.jpg"), jpg("c.jpg")]);
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    $<HTMLButtonElement>(el, ".rm")!.click();
+    el._pick(el._form!, [jpg("d.jpg")]); // the file dialog was still open
+    await answer();
+    await answer();
+    await answer();
+    expect(sent).toEqual(["a.jpg", "b.jpg", "c.jpg"]);
+    await closed(el);
+  });
+
+  it("writes no note for a text that already went with a photo", async () => {
+    const { el, answer } = await uploads();
+    el._pick(el._form!, [jpg("a.jpg"), jpg("b.jpg")]);
+    el._set({ text: "Snow" });
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await answer();
+    await answer(false);
+    $<HTMLButtonElement>(el, ".rm")!.click();
+    await settle(el);
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await closed(el);
+    expect(callsOf(ctx, "babylog/entry/add")).toEqual([]);
+  });
+
+  it("asks before a typed note or picked photos are lost", async () => {
+    const el = await sheet({ kind: "comment", mode: "add" });
+    el._set({ text: "First smile" });
+    await settle(el);
+    await leave(el);
+    await settle(el);
+    expect(text($(el, ".ctext"))).toBe("Discard this note?");
+    $<HTMLElement>(el, ".keep")!.click();
+    await settle(el);
+    expect($<HTMLElement & { value: string }>(el, ".note")!.value).toBe("First smile");
+    await leave(el);
+    await settle(el);
+    $<HTMLElement>(el, ".danger")!.click();
+    await closed(el);
+    expect(ctx.calls).toEqual([]);
+  });
+
+  it("a bottle without an amount keeps none when something else is edited", async () => {
+    const entry: Entry = { id: "b9", kind: "bottle", at: "2026-12-02T12:00:00+00:00", end: "2026-12-02T12:15:00+00:00", date: "2026-12-02" };
+    const el = await sheet({ kind: "bottle", mode: "edit", entry }, BOTTLES);
+    expect(text($(el, ".num"))).toBe("–mL");
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/update")[0]).toMatchObject({ entry_id: "b9", amount_ml: null });
+    await closed(el);
+    el.open({ kind: "bottle", mode: "edit", entry });
+    await settle(el);
+    $$<HTMLButtonElement>(el, ".pick")[0]!.click();
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/update")[1]).toMatchObject({ amount_ml: 120 });
+  });
+
+  it("a new bottle has the end it shows, also without any history", async () => {
+    const el = await sheet({ kind: "bottle", mode: "add", day: "2026-12-02" });
+    const shown = text(spin(el, "Duration"));
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    expect(shown).toBe("15m");
+    expect(callsOf(ctx, "babylog/entry/add")[0]).toMatchObject({ at: "2026-12-02T15:00", end: "2026-12-02T15:15" });
+  });
+
+  it("writes a caption and time changed before a retry to the photo that had arrived", async () => {
+    const el = await sheet({ kind: "comment", mode: "add", day: "2026-12-02" });
+    let first = true;
+    ctx.hass.fetchWithAuth = vi.fn(async (url: string) => {
+      if (first) ((first = false), (() => { throw new TypeError("Failed to fetch"); })()); // it arrived, its answer did not
+      const id = new URL(url, "http://ha").searchParams.get("id");
+      return new Response(JSON.stringify({ id, kind: "photo", at: "2026-12-02T15:00:00+00:00", text: "Snow" }));
+    }) as never;
+    el._pick(el._form!, [jpg("a.jpg")]);
+    const { id } = el._form!.photos[0];
+    el._set({ text: "Snow" });
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await vi.waitFor(() => expect($(el, ".err")).not.toBeNull());
+    el._set({ text: "Snow!", start: "2026-12-02T09:00" });
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await closed(el);
+    expect(callsOf(ctx, "babylog/entry/update")).toEqual([{ baby_id: "b1", entry_id: id, text: "Snow!", at: "2026-12-02T09:00" }]);
+  });
+
+  it("says on another tab that a write failed, and opens again when back, for its own baby", async () => {
+    const ha = document.body.appendChild(document.createElement("home-assistant"));
+    const said: string[] = [];
+    ha.addEventListener("hass-notification", (e) => said.push((e as CustomEvent<{ message: string }>).detail.message));
+    let fail!: (e: unknown) => void;
+    const el = await sheet({ kind: "diaper", mode: "add" }, { "babylog/entry/add": () => new Promise((_, reject) => (fail = reject)) });
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    $<HTMLElement>(el, ".x")!.click();
+    await closed(el);
+    const parent = el.parentNode!;
+    el.remove();
+    fail({ code: "failed", message: "The database is closed" });
+    await settle(el);
+    expect(said).toEqual(["Not saved (New diaper, Leon): The database is closed"]);
+    el.ctx = { ...ctx, babyId: "b2" };
+    parent.append(el);
+    await settle(el);
+    expect(text($(el, "h3"))).toBe("New diaperFor Leon");
+    expect(text($(el, ".err"))).toBe("The database is closed");
+  });
+
+  it("comes back with the question when it was swiped down with a note in it", async () => {
+    const el = await sheet({ kind: "comment", mode: "add" });
+    el._set({ text: "First smile" });
+    await settle(el);
+    const dialog = $(el, "ha-adaptive-dialog")!;
+    dialog.dispatchEvent(new Event("touchmove", { bubbles: true }));
+    await leave(el); // Home Assistant's sheet lets go of itself after a swipe
+    await vi.waitFor(() => expect($(el, "ha-adaptive-dialog")).not.toBe(dialog));
+    expect(text($(el, ".ctext"))).toBe("Discard this note?");
+    expect($<HTMLElement & { value: string }>(el, ".note")!.value).toBe("First smile");
+    $<HTMLElement>(el, ".danger")!.click();
+    await closed(el);
+    expect(ctx.calls).toEqual([]);
+  });
+
+  it("a save that fails while the sheet is closing comes back with the reason", async () => {
+    for (const way of ["outside", "swipe"]) {
+      let fail!: (e: unknown) => void;
+      const el = await sheet({ kind: "bottle", mode: "add" }, { "babylog/entry/add": () => new Promise((_, reject) => (fail = reject)) });
+      const dialog = $(el, "ha-adaptive-dialog")!;
+      $<HTMLButtonElement>(el, ".save")!.click();
+      await settle(el);
+      if (way === "swipe") dialog.dispatchEvent(new Event("touchmove", { bubbles: true }));
+      dialog.dispatchEvent(new CustomEvent("wa-hide", { cancelable: true }));
+      fail({ code: "failed", message: "The database is closed" });
+      await settle(el);
+      dialog.dispatchEvent(new CustomEvent("closed"));
+      await settle(el);
+      expect($(el, "ha-adaptive-dialog")).not.toBe(dialog);
+      expect(text($(el, ".err"))).toBe("The database is closed");
+      expect($(el, ".ctext")).toBeNull();
+      el.remove();
+    }
+  });
+
+  it("Escape closes only the calendar, and is not left to the browser", async () => {
+    const el = await sheet({ kind: "bottle", mode: "add" });
+    el._amountTo(170);
+    el._span("end");
+    await settle(el);
+    $<HTMLElement>(el, ".datefield")!.click();
+    await settle(el);
+    expect($(el, ".cal")).not.toBeNull();
+    const key = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, composed: true });
+    $(el, "h3")!.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(true);
+    await settle(el);
+    expect($(el, ".cal")).toBeNull();
+    expect(text($(el, ".num"))).toBe("170mL");
+    await leave(el);
+    await closed(el);
+  });
+
+  it("shows a failed write when back on the tab, after another one ended while away", async () => {
+    const answers: { resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
+    const el = await sheet({ kind: "bottle", mode: "add" }, { "babylog/entry/add": () => new Promise((resolve, reject) => answers.push({ resolve, reject })) });
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    await leave(el);
+    await closed(el);
+    el.open({ kind: "diaper", mode: "add" });
+    await settle(el);
+    $<HTMLButtonElement>(el, ".save")!.click();
+    await settle(el);
+    answers[0].reject({ code: "failed", message: "The database is closed" });
+    await settle(el);
+    const parent = el.parentNode!;
+    el.remove();
+    answers[1].resolve({});
+    await settle(el);
+    parent.append(el);
+    await settle(el);
+    expect(text($(el, "h3"))).toBe("New bottle");
+    expect(text($(el, ".err"))).toBe("The database is closed");
+  });
+
+  it("dragging a value is not swiping the sheet", async () => {
+    const el = await sheet({ kind: "bottle", mode: "add" });
+    const swipe = vi.fn();
+    $(el, "ha-adaptive-dialog")!.addEventListener("touchstart", swipe);
+    for (const field of $$(el, "[role=spinbutton]")) field.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    expect($$(el, "[role=spinbutton]")).toHaveLength(3);
+    expect(swipe).not.toHaveBeenCalled();
+    $(el, "h3")!.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    expect(swipe).toHaveBeenCalledOnce();
+  });
+
   it("closing the scrim writes nothing", async () => {
     const el = await sheet({ kind: "sleep", mode: "add", day: "2026-12-02" });
-    $<HTMLElement>(el, ".scrim")!.click();
+    await leave(el);
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/add")).toEqual([]);
   });
