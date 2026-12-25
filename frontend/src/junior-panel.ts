@@ -159,20 +159,8 @@ export class JuniorPanel extends KitPanel {
 
   // MARK: routing
 
-  get _base(): string {
-    return this.route?.prefix ?? `/${this.panel?.url_path ?? "junior"}`;
-  }
-
   _parse() {
     return parseRoute(this.route?.path ?? "", this._babies);
-  }
-
-  /** Go to a panel path ("" = babies, "<baby>/<tab>[/<date>]"); `replace` keeps the history entry. */
-  navigate(path: string, replace = false): void {
-    const url = `${this._base}${path ? `/${path}` : ""}`;
-    if (url === location.pathname) return;
-    history[replace ? "replaceState" : "pushState"](null, "", url);
-    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace } }));
   }
 
   _link(path: string) {
@@ -289,7 +277,7 @@ export class JuniorPanel extends KitPanel {
     if (!babies) return html`<div class="card msg">Loading…</div>`;
     if (!babies.length) return html`<div class="card msg">No babies yet: sync from the Junior app first.</div>`;
     if (!key) return this._babyList(babies);
-    if (!baby) return html`<div class="card msg">Unknown baby. <a href=${this._base} @click=${this._link("")}>All babies</a></div>`;
+    if (!baby) return html`<div class="card msg">Unknown baby. <a href=${this.base} @click=${this._link("")}>All babies</a></div>`;
     if (!tab) return nothing;
     if (this._tabError?.tab === tab) return html`<div class="card msg">Couldn't load the ${tab} tab: ${this._tabError.message}</div>`;
     const el = this._tabEls[tab];
@@ -305,7 +293,7 @@ export class JuniorPanel extends KitPanel {
       <div class="toolbar">
         <ha-menu-button .hass=${this.hass} .narrow=${this.narrow}></ha-menu-button>
         ${baby && babies && babies.length > 1
-          ? html`<a href=${this._base} class="back" title="All babies" @click=${this._link("")}><wa-icon .path=${mdiChevronLeft} label="All babies"></wa-icon></a>`
+          ? html`<a href=${this.base} class="back" title="All babies" @click=${this._link("")}><wa-icon .path=${mdiChevronLeft} label="All babies"></wa-icon></a>`
           : nothing}
         <div class="title">${this.heading()}</div>
         ${baby
@@ -320,7 +308,7 @@ export class JuniorPanel extends KitPanel {
       ${baby
         ? html`<nav class="tabs">${TABS.map((t) => {
             const path = panelPath(baby, t.id);
-            return html`<a href="${this._base}/${path}" class=${t.id === tab ? "on" : ""} @click=${this._link(path)}>${t.label}</a>`;
+            return html`<a href="${this.base}/${path}" class=${t.id === tab ? "on" : ""} @click=${this._link(path)}>${t.label}</a>`;
           })}</nav>`
         : nothing}
       <div class="content">
@@ -348,7 +336,7 @@ export class JuniorPanel extends KitPanel {
       d ? `Logged since ${day(d, lang, { day: "numeric", month: "long", year: "numeric" })}` : "Nothing logged yet";
     return html`<div class="babies">${babies.map((b) => {
       const path = panelPath(b, "day");
-      return html`<a class="baby" href="${this._base}/${path}" @click=${this._link(path)}>
+      return html`<a class="baby" href="${this.base}/${path}" @click=${this._link(path)}>
         <div class="card"><div class="bname">${b.name}</div><div class="bsub">${since(b.first_day)}</div></div></a>`;
     })}</div>`;
   }

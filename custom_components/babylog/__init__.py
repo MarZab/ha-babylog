@@ -116,10 +116,6 @@ def _remove_retired_entities(hass: HomeAssistant, entry: BabyLogConfigEntry) -> 
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: BabyLogConfigEntry) -> bool:
-    # A reload keeps the panel (see PANEL); disabling the entry takes it away. Home Assistant sets
-    # disabled_by before it unloads the entry.
-    if entry.disabled_by:
-        async_remove_panel(hass, PANEL)
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 

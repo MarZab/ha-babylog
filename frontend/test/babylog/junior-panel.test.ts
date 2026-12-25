@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import "../../src/junior-panel.js";
 import type { JuniorPanel } from "../../src/junior-panel.js";
 import { fakeHass, mount, settle } from "../kit/fake-hass.js";
-import { $, $$, text } from "./ctx.js";
+import { $, $$, deferred, text } from "./ctx.js";
 
 const LEON = { id: "b1", name: "Leon", first_day: "2026-11-20", settings: { breastfeeding: true } };
 const MIA = { id: "b2", name: "Mia", first_day: null, settings: {} };
@@ -18,6 +18,7 @@ afterEach(() => {
 async function panel(babies: unknown[], path = "", handlers = {}): Promise<{ el: JuniorPanel; hass: ReturnType<typeof fakeHass>; nav: string[] }> {
   const hass = fakeHass({ "babylog/babies": () => ({ babies: structuredClone(babies) }), "babylog/day": () => new Promise(() => {}), ...handlers });
   const nav: string[] = [];
+  history.replaceState(null, "", `/junior${path}`); // as Home Assistant: the address, then the route
   window.addEventListener("location-changed", () => nav.push(location.pathname));
   const el = await mount<JuniorPanel>("junior-panel", {
     hass,
@@ -41,6 +42,17 @@ describe("junior-panel", () => {
   it("goes straight to the only baby's Day", async () => {
     const { nav } = await panel([LEON]);
     expect(nav).toEqual(["/junior/leon/day"]);
+  });
+
+  it("leaves the address alone when the user has left before the babies are loaded", async () => {
+    const babies = deferred<unknown>();
+    const { el, nav } = await panel([], "", { "babylog/babies": () => babies.promise });
+    history.pushState(null, "", "/lovelace/0"); // the panel is still there for a moment
+    babies.resolve({ babies: [structuredClone(LEON)] });
+    await settle(el);
+    expect(text($(el, ".title"))).toBe("Junior");
+    expect(location.pathname).toBe("/lovelace/0");
+    expect(nav).toEqual([]);
   });
 
   it("replaces a baby's id with its slug", async () => {
