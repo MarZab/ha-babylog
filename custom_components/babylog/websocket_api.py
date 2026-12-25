@@ -4,8 +4,8 @@ Reads (each queries only the range it returns, in the executor):
 - `babylog/babies`            the babies, with the day their log starts
 - `babylog/day`               one day: totals (% of usual over 14 days), the
                               logged timeline, the journal; on today also the
-                              predictions and the forecast from midnight to
-                              now + 16 h
+                              predictions, the forecast from midnight to
+                              now + 16 h and the last feed, sleep and diaper
 - `babylog/days`              a page of days, newest first (Rhythm)
 - `babylog/journal`           a page of journal entries, newest first
 - `babylog/statistics`        totals per day, week or month, oldest first
@@ -39,7 +39,16 @@ from homeassistant.util import dt as dt_util
 import voluptuous as vol
 
 from ._kit.websocket import async_register as async_register_commands, command
-from .const import ALL_KINDS, KIND_COMMENT, KIND_PHOTO, SESSION_KINDS
+from .const import (
+    ALL_KINDS,
+    KIND_BOTTLE,
+    KIND_COMMENT,
+    KIND_DIAPER,
+    KIND_FEEDING,
+    KIND_PHOTO,
+    KIND_SLEEP,
+    SESSION_KINDS,
+)
 from .photos import photo_out
 from .predict import FORECAST_HOURS, forecast, predict
 from .record import Record, as_utc
@@ -228,8 +237,15 @@ async def ws_day(
             "now": now.isoformat(),
             "prediction": None,
             "forecast": None,
+            "last": [],
         }
         if day == today:
+            # The newest feed, sleep and diaper, also when they started before midnight.
+            last = (
+                store.latest(baby_id, kinds)
+                for kinds in ([KIND_FEEDING, KIND_BOTTLE], [KIND_SLEEP], [KIND_DIAPER])
+            )
+            out["last"] = [_entry_out(r, tz) for r in last if r]
             recent = store.window(baby_id, now - timedelta(days=PREDICT_DAYS))
             out["prediction"] = predict(recent, now, tz).as_dict()
             since_midnight = (now - start).total_seconds() / 3600

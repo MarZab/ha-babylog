@@ -2,7 +2,7 @@
 // what the next tap will do, and (on phones) a strip of light stats on top.
 //
 //   el.ctx = ctx                 // the tab's ctx (ws, lang, hass)
-//   el.day = DayData             // today's babylog/day (stats + today's entries, for the live state)
+//   el.day = DayData             // today's babylog/day (its entries and `last`, for the live state)
 //
 // Buttons (all through babylog/entry/{add,update,delete}; a running session is an open entry — no end):
 // - Feed (bottle only): Start feeding opens a running bottle; Stop feeding opens the amount sheet
@@ -36,6 +36,9 @@ const FEED_KINDS = ["bottle", "feeding"];
 // MARK: pure helpers (tested in test/babylog/quicklog.test.ts)
 
 const ms = (iso: string): number => new Date(iso).getTime();
+
+/** The day's entries, then (on today) the last ones, which may have started before midnight. */
+export const knownEntries = (d: DayData | undefined): Entry[] => [...(d?.entries ?? []), ...(d?.last ?? [])];
 
 /** The newest running (no-end) entry of these kinds, or null. */
 export const running = (entries: Entry[] | undefined, kinds: string[]): Entry | null =>
@@ -121,10 +124,6 @@ export class JuniorQuicklog extends LitElement {
 
   _busy: string | null = null; // which button is writing ("feed" | "sleep" | "wet" | "poopy")
   _error: string | null = null;
-  // A sleep still running from before today (a night sleep) isn't in today's entries; found once via
-  // the forecast's `asleep` flag, keyed by baby+date so it is not reused across days.
-  _overnight: { key: string; entry: Entry | null } | null = null;
-  _overnightLoading = false;
   _tick = 0; // bumped every second while a session is running, to redraw the live timer
   _timer?: ReturnType<typeof setInterval>;
 
@@ -134,32 +133,9 @@ export class JuniorQuicklog extends LitElement {
   }
 
   protected updated(_changed: PropertyValues<this>): void {
-    this._ensureOvernight();
     // Run the 1 s ticker only while something is running.
     if (this._runningFeed || this._runningSleep) this._startTimer();
     else this._stopTimer();
-  }
-
-  /** When the forecast says the baby is asleep but no running sleep is in today's entries, the sleep
-   * started before midnight — fetch the open entry once so Stop sleep has its id and start. */
-  _ensureOvernight(): void {
-    const d = this.day;
-    if (!d?.today || !d.forecast?.asleep || this._sleepFromEntries) return;
-    const key = `${this.ctx?.babyId}:${d.date}`;
-    if (this._overnight?.key === key || this._overnightLoading) return;
-    void this._loadOvernight(key);
-  }
-
-  async _loadOvernight(key: string): Promise<void> {
-    this._overnightLoading = true;
-    try {
-      const res = await this.ctx!.ws<{ entries: Entry[] }>("babylog/entries", { kinds: ["sleep"], limit: 5 });
-      this._overnight = { key, entry: res.entries.find((e) => !e.end) ?? null };
-    } catch {
-      this._overnight = { key, entry: null };
-    }
-    this._overnightLoading = false;
-    this.requestUpdate();
   }
 
   _startTimer(): void {
@@ -186,20 +162,13 @@ export class JuniorQuicklog extends LitElement {
   }
 
   get _runningFeed(): Entry | null {
-    return running(this.day?.entries, FEED_KINDS);
-  }
-  get _sleepFromEntries(): Entry | null {
-    return running(this.day?.entries, ["sleep"]);
-  }
-  get _overnightSleep(): Entry | null {
-    const key = `${this.ctx?.babyId}:${this.day?.date}`;
-    return this._overnight?.key === key ? this._overnight.entry : null;
+    return running(knownEntries(this.day), FEED_KINDS);
   }
   get _runningSleep(): Entry | null {
-    return this._sleepFromEntries ?? (this.day?.forecast?.asleep ? this._overnightSleep : null);
+    return running(knownEntries(this.day), ["sleep"]);
   }
   get _recentDiaper(): Entry | null {
-    return recentDiaper(this.day?.entries, Date.now());
+    return recentDiaper(knownEntries(this.day), Date.now());
   }
 
   // MARK: writes
@@ -257,7 +226,7 @@ export class JuniorQuicklog extends LitElement {
   /** Start a new session, or — if one of these kinds was stopped in the last minute — reopen it
    * (clear its end) so the Stop was undone and the same session continues. */
   _startOrContinue(kinds: string[], newKind: string): Promise<unknown> {
-    const stopped = justStopped(this.day?.entries, kinds, Date.now());
+    const stopped = justStopped(knownEntries(this.day), kinds, Date.now());
     return stopped
       ? this.ctx!.ws("babylog/entry/update", { entry_id: stopped.id, end: null })
       : this.ctx!.ws("babylog/entry/add", { kind: newKind });

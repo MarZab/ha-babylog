@@ -49,6 +49,15 @@ describe("junior-stats", () => {
     expect($$(el, ".qstat .big .u").map(text)).toEqual(["ago", "ago", "ago"]);
   });
 
+  it("just after midnight the tiles still count from yesterday's last entries", async () => {
+    const el = await stats(day([], { last: [
+      entry({ id: "f", at: "2026-12-01T22:00:00+00:00", end: "2026-12-01T22:20:00+00:00" }),
+      entry({ id: "s", kind: "sleep", at: "2026-12-01T20:00:00+00:00", end: "2026-12-01T21:55:00+00:00" }),
+      entry({ id: "d", kind: "diaper", at: "2026-12-01T22:30:00+00:00" }),
+    ] }));
+    expect($$(el, ".qstat .big b").map(text)).toEqual(["16h 40m", "17h 05m", "16h 30m"]);
+  });
+
   it("the Fed tile carries the milk and the number of feeds", async () => {
     const el = await stats(day([]));
     expect(text($$(el, ".qstat .sub")[0]!)).toBe("420 mL · 5 feeds");

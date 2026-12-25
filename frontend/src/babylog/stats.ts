@@ -8,7 +8,7 @@
 import { css, html, LitElement, nothing, type PropertyDeclarations, type TemplateResult } from "lit";
 
 import { baseStyles, C, hm } from "./common.js";
-import { nextDiaperAt, running, toNext } from "./quicklog.js";
+import { knownEntries, nextDiaperAt, running, toNext } from "./quicklog.js";
 import type { DayData } from "./types.js";
 
 const FEED_KINDS = ["bottle", "feeding"];
@@ -37,7 +37,7 @@ export class JuniorStats extends LitElement {
   }
 
   _syncTimer(): void {
-    const live = Boolean(this.day?.today && (running(this.day?.entries, FEED_KINDS) || running(this.day?.entries, ["sleep"])));
+    const live = Boolean(this.day?.today && (running(knownEntries(this.day), FEED_KINDS) || running(knownEntries(this.day), ["sleep"])));
     if (live && !this._timer) this._timer = setInterval(() => void this._tickNow(), 1000);
     else if (!live) this._stopTimer();
   }
@@ -62,8 +62,9 @@ export class JuniorStats extends LitElement {
     const today = d.today;
     const now = Date.now();
     const entries = d.entries ?? [];
-    const runningFeed = running(entries, FEED_KINDS);
-    const sleepNow = running(entries, ["sleep"]);
+    const known = knownEntries(d);
+    const runningFeed = running(known, FEED_KINDS);
+    const sleepNow = running(known, ["sleep"]);
     const sinceMin = (iso: string | null | undefined): number | null => (iso == null ? null : Math.max(0, Math.round((now - ms(iso)) / 60000)));
     const agoBig = (iso: string | null | undefined): Big => {
       const min = sinceMin(iso);
@@ -72,7 +73,7 @@ export class JuniorStats extends LitElement {
     const pct = (v: number | null): TemplateResult | typeof nothing =>
       v == null ? nothing : html` · <span class="p" style="color:${v > 100 ? "var(--c-ok)" : "var(--c-under)"}">${v}%</span>`;
 
-    const lastFeed = entries.find((e) => FEED_KINDS.includes(e.kind));
+    const lastFeed = known.find((e) => FEED_KINDS.includes(e.kind));
     const diapers = entries.filter((e) => e.kind === "diaper");
 
     // Time to the next of each: feed/sleep from the server forecast (feeds are predicted
@@ -89,10 +90,10 @@ export class JuniorStats extends LitElement {
     const feedBig: Big = today ? (runningFeed ? { num: "feeding", unit: "now" } : agoBig(lastFeed?.end ?? lastFeed?.at)) : { num: `${s.milk_ml} mL` };
     const feedSub = today ? html`${s.milk_ml} mL · ${feeds}` : feeds;
     const sleepBig: Big = today
-      ? (sleepNow ? { num: "asleep", unit: hm(sinceMin(sleepNow.at) ?? 0) } : agoBig(entries.find((e) => e.kind === "sleep")?.end))
+      ? (sleepNow ? { num: "asleep", unit: hm(sinceMin(sleepNow.at) ?? 0) } : agoBig(known.find((e) => e.kind === "sleep")?.end))
       : { num: hm(st.sleep_min) };
     const sleepSub = today ? html`${hm(st.sleep_min)}${pct(s.sleep_pct)}` : `night ${hm(st.night_sleep_min)} · naps ${hm(st.day_sleep_min)}`;
-    const diaperBig: Big = today ? agoBig(diapers[0]?.at) : { num: String(st.diapers) };
+    const diaperBig: Big = today ? agoBig(known.find((e) => e.kind === "diaper")?.at) : { num: String(st.diapers) };
     const diaperSub = `${st.wet} wet · ${st.poopy} poopy`;
     const sleepPhrase = sleepNow ? phrase("wakes up in", "waking up", sleepNext) : phrase("sleeps in", "ready to sleep", sleepNext);
 

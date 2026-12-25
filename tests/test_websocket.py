@@ -94,11 +94,30 @@ async def test_today_has_predictions_from_midnight(ws) -> None:
     assert day["forecast"]["past"]  # logged since midnight, inline
 
 
+async def test_just_after_midnight_the_last_entries_are_yesterdays(ws, freezer) -> None:
+    for kind, at, fields in (
+        ("diaper", "10", {"wet": True}),
+        ("bottle", "20", {"end": "2026-11-07T23:30:00+00:00", "amount_ml": 90}),
+        ("sleep", "40", {}),  # still running
+    ):
+        await ws("babylog/entry/add", kind=kind, at=f"2026-11-07T23:{at}:00+00:00", **fields)
+    freezer.move_to("2026-11-08T00:05:00+00:00")
+    day = await ws("babylog/day", date="2026-11-08")
+    assert day["today"]
+    assert day["entries"] == []
+    assert [(e["kind"], e["at"][11:16], e["end"] and e["end"][11:16]) for e in day["last"]] == [
+        ("bottle", "23:20", "23:30"),
+        ("sleep", "23:40", None),
+        ("diaper", "23:10", None),
+    ]
+
+
 async def test_other_days_have_no_predictions(ws) -> None:
     day = await ws("babylog/day", date="2026-11-03")
     assert not day["today"]
     assert day["prediction"] is None
     assert day["forecast"] is None
+    assert day["last"] == []
     assert day["summary"]["feeds"] == 7
 
 

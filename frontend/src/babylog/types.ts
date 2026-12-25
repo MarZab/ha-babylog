@@ -89,6 +89,8 @@ export interface DayData {
   day: DayStats;
   night: { start: string; end: string };
   entries: Entry[];
+  /** On today: the newest feed, sleep and diaper, also when they started before midnight. */
+  last?: Entry[];
   now: string;
   prediction: { bedtime?: string | null; morning_wake?: string | null } | null;
   forecast: { start: string; end: string; asleep?: boolean; events: ForecastEvent[] } | null;

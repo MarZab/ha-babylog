@@ -232,22 +232,45 @@ describe("junior-quicklog buttons", () => {
     expect($(el, ".err")).toBeNull();
   });
 
-  it("finds an overnight sleep (asleep, but not in today's entries) and stops it", async () => {
-    const overnight = entry({ id: "N", kind: "sleep", end: null, at: "2026-12-01T20:00:00+00:00", date: "2026-12-01" });
-    ctx = fakeCtx({
-      "babylog/entry/update": () => ({}),
-      "babylog/entries": () => ({ entries: [overnight] }),
-    });
-    const el = await mount<JuniorQuicklog>("junior-quicklog", {
-      ctx,
-      day: day([], { forecast: { start: "2026-12-02T00:00:00+00:00", end: "2026-12-02T07:00:00+00:00", asleep: true, events: [] } }),
-    });
+  // Just after midnight: nothing is logged today yet, the last ones are yesterday's.
+  const midnight = async (last: Entry[]): Promise<JuniorQuicklog> => {
+    vi.setSystemTime(new Date("2026-12-02T00:05:00Z"));
+    const el = await ql([]);
+    el.day = day([], { last });
     await settle(el);
-    expect(labels(el)[1]).toBe("Stop sleep");
-    expect(callsOf(ctx, "babylog/entries")).toEqual([{ baby_id: "b1", kinds: ["sleep"], limit: 5 }]);
+    return el;
+  };
+
+  it("stops a feed and a sleep that started before midnight, and starts no second one", async () => {
+    const el = await midnight([
+      entry({ id: "F", at: "2026-12-01T23:55:00+00:00", end: null }),
+      entry({ id: "N", kind: "sleep", at: "2026-12-01T20:00:00+00:00", end: null }),
+    ]);
+    expect(labels(el).slice(0, 2)).toEqual(["Stop feeding", "Stop sleep"]);
+
+    let req: EntryRequest | null = null;
+    el.addEventListener("entry-edit", (e) => (req = (e as CustomEvent<EntryRequest>).detail));
+    $<HTMLButtonElement>(el, ".ql.feed")!.click();
+    await settle(el);
+    expect(req!.entry?.id).toBe("F");
 
     $<HTMLButtonElement>(el, ".ql.sleep")!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entry/update")[0]).toMatchObject({ entry_id: "N" });
+    expect(callsOf(ctx, "babylog/entry/add")).toEqual([]);
+  });
+
+  it("clears / adds to a diaper from just before midnight, and continues a feed just stopped", async () => {
+    const el = await midnight([
+      entry({ id: "F", at: "2026-12-01T23:40:00+00:00", end: "2026-12-02T00:04:30+00:00" }),
+      entry({ id: "D", kind: "diaper", wet: true, pooped: false, at: "2026-12-01T23:57:00+00:00" }),
+    ]);
+    expect(labels(el)).toEqual(["Start feeding", "Start sleep", "Clear wet", "Add poopy"]);
+    $<HTMLButtonElement>(el, ".ql.poopy")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "D", pooped: true });
+    $<HTMLButtonElement>(el, ".ql.feed")!.click();
+    await settle(el);
+    expect(callsOf(ctx, "babylog/entry/update").at(-1)).toEqual({ baby_id: "b1", entry_id: "F", end: null });
   });
 });

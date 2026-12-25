@@ -4,6 +4,9 @@ All notable changes to Junior Baby Log are listed here. Since 2026.12.3 versions
 
 ## 2026.12.4
 
+- Fixed: just after midnight the Day tab did not say how long ago the last feed, sleep and diaper
+  were, and the quick log buttons forgot what was going on: a feed started before midnight could not
+  be stopped after it.
 - Fixed: leaving the panel while it was loading could change the address of the page you went to.
 - Fixed: Junior stayed in the sidebar when the integration was disabled while its setup was failing.
 - Built on ha-integration-kit 2026.12.4 and tested on Home Assistant 2026.12.4.
