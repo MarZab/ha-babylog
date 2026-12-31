@@ -1,4 +1,4 @@
-"""The baby log database: `/config/babylog/babylog.db` (SQLite).
+"""The baby log database: `/config/.storage/babylog/babylog.db` (SQLite).
 
 Plain synchronous code; the store runs every call in the executor. One
 connection behind a lock, so calls from different executor threads take turns.

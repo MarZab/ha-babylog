@@ -102,7 +102,7 @@ def ensure_integration(token: str) -> None:
 def reset_integration(token: str) -> None:
     ha.remove_entries("babylog")
     # Removing the integration keeps its database; this is the dev HA, so drop it.
-    compose("exec", "-T", "homeassistant", "rm", "-rf", "/config/babylog")
+    compose("exec", "-T", "homeassistant", "rm", "-rf", "/config/.storage/babylog")
     ensure_integration(token)
     time.sleep(1)
 
@@ -771,13 +771,15 @@ def check_backup_restore(client: Client) -> None:
     names = {n.removeprefix("./") for n in archive.split()}
     check(
         "backup contains babylog.db",
-        "data/babylog/babylog.db" in names,
+        "data/.storage/babylog/babylog.db" in names,
         sorted(n for n in names if "babylog" in n),
     )
     check(
         "no journal in the backup",
         not any(
-            n.startswith("data/babylog/") and n != "data/babylog/babylog.db" and n != "data/babylog"
+            n.startswith("data/.storage/babylog/")
+            and n != "data/.storage/babylog/babylog.db"
+            and n != "data/.storage/babylog"
             for n in names
         ),
         names,

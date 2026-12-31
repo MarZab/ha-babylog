@@ -5,7 +5,7 @@
 **Junior Baby Log** (`babylog`), a Home Assistant custom integration distributed through HACS.
 It brings the feeds, sleeps and diaper changes logged in the Junior iOS app into Home Assistant:
 sync over a pairing webhook, sensors per baby, predictions, the Junior sidebar panel
-(`junior-panel`, at `/junior`), records in SQLite (`/config/babylog/babylog.db`).
+(`junior-panel`, at `/junior`), records in SQLite (`/config/.storage/babylog/babylog.db`).
 
 The shipped product is `custom_components/babylog/`. Everything else is developer tooling.
 
@@ -35,7 +35,7 @@ keep `custom_components/babylog/quality_scale.yaml` current.
    `manifest.json` is the single source and only a release commit changes it; tags `v<version>`
    match it. The oldest supported Home Assistant is its own setting (`hacs.json`).
 2. **No data loss**: records are never deleted, only soft-deleted with their version history; the
-   database stays in `/config/babylog/` so Home Assistant backups include it. The app's backup
+   database stays in `/config/.storage/babylog/` so Home Assistant backups include it. The app's backup
    format (import and export) stays compatible with the Junior app.
 3. **The pairing link only syncs the baby log**: it never gives the phone a Home Assistant token.
 4. The panel is Lit + TypeScript in `frontend/src/`: `junior-panel.ts` is the shell (on the kit's

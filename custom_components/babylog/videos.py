@@ -2,7 +2,7 @@
 
 A video entry is a photo record (`kind=photo`, gated behind `include_photos` like any photo)
 whose stored file is a video — a Live Photo clip or a plain clip. It is kept exactly as the user
-sent it under /config/babylog/ (store.py), next to a day's other photos; nothing derived is
+sent it under /config/.storage/babylog/ (store.py), next to a day's other photos; nothing derived is
 written there. The poster/thumbnail (a baseline JPEG) and the browser H.264/MP4 transcode are
 produced on demand through the kit's video feature (`_kit.video`, ffmpeg) and kept in the same
 disposable variant cache the image thumbnails use (pictures.py, under `.cache/babylog/`): cleared

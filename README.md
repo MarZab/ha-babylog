@@ -17,12 +17,12 @@ statistics and a 16-hour prediction, and a dashboard card.
   learned from the last days of logs.
 - **Junior panel** in the sidebar: the day with its forecast and journal, the
   whole rhythm history, the journal and statistics.
-- **Stored in SQLite** (`/config/babylog/babylog.db`), included in Home
+- **Stored in SQLite** (`/config/.storage/babylog/babylog.db`), included in Home
   Assistant backups; nothing is ever deleted (soft deletes with full version
   history). Import and export in the app's backup format.
 - Several babies, each with their own device.
 
-All data stays in your Home Assistant (`/config/babylog/`).
+All data stays in your Home Assistant (`/config/.storage/babylog/`).
 
 ## Installation
 
@@ -154,7 +154,7 @@ Assistant's time zone, whatever the browser's is.
 
 A photo is an entry of its own (with an optional caption), dated by the
 photo's EXIF time, else the time given, else now. The files are kept next to
-the database by date, `/config/babylog/<YYYY>/<MM>/<DD>/<id>.<ext>`, with a
+the database by date, `/config/.storage/babylog/<YYYY>/<MM>/<DD>/<id>.<ext>`, with a
 480 px JPEG thumbnail `<id>.thumb.jpg`, so Home Assistant backups include
 them. JPEG, PNG, WebP, GIF and HEIC (no thumbnail) up to 10 MB. Deleting a
 photo entry keeps its file.
@@ -201,7 +201,7 @@ replays the predictor over a backup file.
 ## Data and backups
 
 Everything (babies, records, every older version of a record) is in one SQLite
-database, `/config/babylog/babylog.db`, with photos in dated folders next to
+database, `/config/.storage/babylog/babylog.db`, with photos in dated folders next to
 it. The folder is part of every Home
 Assistant backup (Settings → System → Backups); restoring a backup brings the
 log back as it was. While a backup runs, babylog holds new writes (a sync
@@ -209,7 +209,7 @@ from the phone waits) so the backup copies a complete file; you can also open
 a copy with any SQLite tool.
 
 Removing the integration keeps the database; adding it again picks the records
-up. To start over, remove the integration and delete `/config/babylog/`
+up. To start over, remove the integration and delete `/config/.storage/babylog/`
 yourself.
 
 ### Moving from 0.1 (JSON storage) to 0.3

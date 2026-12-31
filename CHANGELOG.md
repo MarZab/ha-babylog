@@ -4,6 +4,10 @@ All notable changes to Junior Baby Log are listed here. Since 2026.12.3 versions
 
 ## 2026.12.4
 
+- **The log, with its photos and videos, moved to `/config/.storage/babylog/`**, where Home Assistant
+  keeps its own data; it was in `/config/babylog/`. The first start moves the whole folder. If it cannot,
+  the integration says why and does not start, and nothing is changed. Make a backup yourself before updating: an older version refuses
+  to start after the move, so the way back is that backup.
 - **New look of the Junior panel**, still in Home Assistant's own colours, light and dark:
   - Day: a row each for feeds, sleep and diapers, with the time since the last one, what is expected
     next, the totals and the buttons to log it. The journal below shows all entries of the day.
