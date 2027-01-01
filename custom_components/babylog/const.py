@@ -4,8 +4,9 @@ from __future__ import annotations
 
 DOMAIN = "babylog"
 
-# The database: /config/babylog/babylog.db (the folder may hold more files later).
-DB_FOLDER = "babylog"
+# The database: /config/.storage/babylog/babylog.db (the folder may hold more files later).
+DB_FOLDER = ".storage/babylog"
+OLD_FOLDER = "babylog"  # until 2026.12.3; moving.py moves it
 DB_FILE = "babylog.db"
 
 KIND_FEEDING = "feeding"

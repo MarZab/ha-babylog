@@ -25,5 +25,5 @@
     "pillow-heif==1.8.1"
   ],
   "single_config_entry": true,
-  "version": "2026.12.3"
+  "version": "2026.12.4"
 }

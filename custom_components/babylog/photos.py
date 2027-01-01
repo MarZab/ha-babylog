@@ -2,7 +2,7 @@
 
 A photo is a record of kind `photo` (its caption is the record's comment) plus
 a row in the `photos` table naming its file: `<YYYY>/<MM>/<DD>/<id>.<ext>`
-under the database's folder (/config/babylog/), by the photo's local date.
+under the database's folder (/config/.storage/babylog/), by the photo's local date.
 Home Assistant backups include the folder; files are written under the store's
 write lock, so a backup never catches one half-written. Files are never deleted
 (a deleted photo entry keeps its file). Thumbnails and a HEIC's full view are

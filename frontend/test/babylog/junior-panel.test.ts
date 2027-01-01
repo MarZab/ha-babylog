@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import "../../src/junior-panel.js";
 import type { JuniorPanel } from "../../src/junior-panel.js";
 import { fakeHass, mount, settle } from "../kit/fake-hass.js";
-import { $, $$, text } from "./ctx.js";
+import { $, $$, deferred, leave, text, toast } from "./ctx.js";
 
 const LEON = { id: "b1", name: "Leon", first_day: "2026-11-20", settings: { breastfeeding: true } };
 const MIA = { id: "b2", name: "Mia", first_day: null, settings: {} };
@@ -18,6 +18,7 @@ afterEach(() => {
 async function panel(babies: unknown[], path = "", handlers = {}): Promise<{ el: JuniorPanel; hass: ReturnType<typeof fakeHass>; nav: string[] }> {
   const hass = fakeHass({ "babylog/babies": () => ({ babies: structuredClone(babies) }), "babylog/day": () => new Promise(() => {}), ...handlers });
   const nav: string[] = [];
+  history.replaceState(null, "", `/junior${path}`); // as Home Assistant: the address, then the route
   window.addEventListener("location-changed", () => nav.push(location.pathname));
   const el = await mount<JuniorPanel>("junior-panel", {
     hass,
@@ -41,6 +42,17 @@ describe("junior-panel", () => {
   it("goes straight to the only baby's Day", async () => {
     const { nav } = await panel([LEON]);
     expect(nav).toEqual(["/junior/leon/day"]);
+  });
+
+  it("leaves the address alone when the user has left before the babies are loaded", async () => {
+    const babies = deferred<unknown>();
+    const { el, nav } = await panel([], "", { "babylog/babies": () => babies.promise });
+    history.pushState(null, "", "/lovelace/0"); // the panel is still there for a moment
+    babies.resolve({ babies: [structuredClone(LEON)] });
+    await settle(el);
+    expect(text($(el, ".title"))).toBe("Junior");
+    expect(location.pathname).toBe("/lovelace/0");
+    expect(nav).toEqual([]);
   });
 
   it("replaces a baby's id with its slug", async () => {
@@ -89,9 +101,44 @@ describe("junior-panel", () => {
     await settle(el);
     expect(hass.calls.filter((c) => c.type === "babylog/baby/settings")).toEqual([{ type: "babylog/baby/settings", baby_id: "b1", breastfeeding: false }]);
     expect(hass.calls.filter((c) => c.type === "babylog/babies")).toHaveLength(2);
-    // A click elsewhere closes the settings.
-    $<HTMLElement>(el, ".title")!.click();
-    await el.updateComplete;
-    expect($(el, "#settings")).toBeNull();
+    const large = $<HTMLElement & { checked: boolean }>(el, "#settings [data-setting=large_text]")!;
+    expect(large.checked).toBe(true); // on unless switched off
+    large.checked = false;
+    large.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle(el);
+    expect(hass.calls.filter((c) => c.type === "babylog/baby/settings").at(-1)).toEqual({ type: "babylog/baby/settings", baby_id: "b1", large_text: false });
+  });
+
+  it("the settings of one baby do not open for the next", async () => {
+    const { el } = await panel([LEON, MIA], "/leon/rhythm", { "babylog/days": () => ({ days: [], next: null, first_day: null }) });
+    $<HTMLElement>(el, ".gear")!.click();
+    await settle(el);
+    expect($(el, "#settings")).not.toBeNull();
+    for (const path of ["", "/mia/rhythm", "/leon/rhythm"]) {
+      el.route = { prefix: "/junior", path };
+      await settle(el);
+      expect($(el, "#settings")).toBeNull();
+    }
+  });
+
+  it("says when a setting was not saved, also when the settings are closing or closed", async () => {
+    for (const closed of [false, true]) {
+      let fail!: (e: unknown) => void;
+      const { el } = await panel([LEON, MIA], "/leon/rhythm", {
+        "babylog/days": () => ({ days: [], next: null, first_day: null }),
+        "babylog/baby/settings": () => new Promise((_, reject) => (fail = reject)),
+      });
+      $<HTMLElement>(el, ".gear")!.click();
+      await settle(el);
+      void el._saveSetting("large_text", false);
+      if (closed) {
+        await leave(el);
+        await vi.waitFor(() => expect($(el, "#settings")).toBeNull());
+      } else $(el, "#settings")!.dispatchEvent(new CustomEvent("wa-hide", { cancelable: true }));
+      fail({ code: "failed", message: `The database is closed (${closed})` });
+      await settle(el);
+      expect(await toast()).toMatchObject({ text: `Leon: the setting was not saved. The database is closed (${closed})`, error: true });
+      el.remove();
+    }
   });
 });

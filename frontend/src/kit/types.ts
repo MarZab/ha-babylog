@@ -60,6 +60,8 @@ export interface HomeAssistant {
       options?: { resubscribe?: boolean },
     ): Promise<() => Promise<void>>;
   };
+  /** fetch() as the logged-in user, for what WebSocket cannot carry. */
+  fetchWithAuth?(path: string, init?: RequestInit): Promise<Response>;
   callWS<T = unknown>(msg: WsMessage): Promise<T>;
   callService(domain: string, service: string, data?: Record<string, unknown>): Promise<unknown>;
 }

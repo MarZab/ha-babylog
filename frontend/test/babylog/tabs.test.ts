@@ -1,5 +1,6 @@
 // The tabs (src/babylog/*-tab.ts): what they load and show, and where they go.
 
+import type { LitElement } from "lit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setTimeZone } from "../../src/babylog/common.js";
@@ -62,23 +63,38 @@ async function tab<T extends JuniorTab>(tag: string, handlers: Record<string, (m
 }
 
 describe("junior-day-tab", () => {
-  it("loads the day and shows the tiles, the timeline and the journal", async () => {
+  it("loads the day and shows the rows, the timeline and the journal", async () => {
     const el = await tab("junior-day-tab", { "babylog/day": () => structuredClone(DAY) });
     expect(callsOf(ctx, "babylog/day")).toEqual([{ baby_id: "b1", date: "2026-12-02" }]);
-    // The stat tiles are the side-column <junior-stats>; Quick log's buttons are <junior-quicklog>
-    // in the main column, above the Journal (today only). Both are wired with the day.
     const stats = $<HTMLElement & { day: unknown }>(el, "junior-stats")!;
     expect(stats).not.toBeNull();
     expect(stats.day).toBeTruthy();
-    const ql = $<HTMLElement & { day: unknown }>(el, "junior-quicklog")!;
-    expect(ql).not.toBeNull();
-    expect(ql.day).toBeTruthy();
-    expect(text($(el, ".dtext b"))).toBe("Today · Wednesday");
+    expect(text($(el, ".datebtn b"))).toBe("Today");
+    expect(text($(el, ".datebtn small"))).toBe("Wednesday, December 2");
     expect($(el, "svg.chart .now")).not.toBeNull();
     expect($$(el, "svg.chart g.seg title").map(text)).toEqual(["Sleep 00:00–05:40 (5h 40m)", "Breast 06:40–07:00 (20m)"]);
     expect(text($(el, "svg.chart .sideletter"))).toBe("L");
     const journal = $<HTMLElement & { entries: unknown[] }>(el, "junior-journal")!;
     expect(journal.entries).toHaveLength(1);
+  });
+
+  it("passes the Large text setting to its parts", async () => {
+    const parts = ["junior-stats", "junior-journal", "junior-entry-sheet"];
+    const el = await tab("junior-day-tab", { "babylog/day": () => structuredClone(DAY) });
+    const large = () => [el, ...parts.map((p) => $(el, p)!)].map((e) => e.hasAttribute("large-text"));
+    expect(large()).toEqual([true, true, true, true]); // on unless switched off
+    el.ctx = { ...ctx, baby: { ...ctx.baby!, settings: { large_text: false } } };
+    await settle(el);
+    expect(large()).toEqual([false, false, false, false]);
+  });
+
+  it("asks what to add from the Journal's Add, for the day shown", async () => {
+    const el = await tab("junior-day-tab", { "babylog/day": () => ({ ...structuredClone(DAY), date: "2026-12-01", today: false }) }, { date: "2026-12-01" });
+    $<HTMLElement>(el, ".add")!.click();
+    const sheet = $<LitElement>(el, "junior-entry-sheet")!;
+    await settle(sheet);
+    expect($$(sheet, ".kind").map(text)).toEqual(["Note or photos", "Bottle", "Breast", "Sleep", "Diaper"]);
+    expect(text($(sheet, ".ssub"))).toBe("Tuesday, December 1");
   });
 
   it("moves between days in the week strip, not past today or before the log", async () => {
@@ -114,6 +130,14 @@ describe("junior-day-tab", () => {
     expect(callsOf(ctx, "babylog/day")).toHaveLength(2);
   });
 
+  it("shows nothing of the baby before while another one loads", async () => {
+    const el = await tab("junior-day-tab", { "babylog/day": () => structuredClone(DAY) });
+    expect($(el, "junior-stats")).not.toBeNull();
+    el.ctx = { ...ctx, babyId: "b2", ws: () => new Promise(() => {}) } as TestCtx;
+    await settle(el);
+    expect($(el, "junior-stats")).toBeNull(); // its buttons would write to the first one
+  });
+
   it("says when the day could not be loaded", async () => {
     const el = await tab("junior-day-tab", {
       "babylog/day": () => {
@@ -131,10 +155,9 @@ describe("junior-rhythm-tab", () => {
     expect(callsOf(ctx, "babylog/days")).toEqual([{ baby_id: "b1", limit: 14 }]);
     const rows = $$(el, ".row");
     expect(rows.map((r) => text(r.querySelector(".date")))).toEqual(["TodayDec 2", "SunNov 29"]);
-    expect(rows.map((r) => r.classList.contains("weektop"))).toEqual([true, true]);
-    expect(rows[1].dataset.week).toBe("Week 48 · Nov 23 – Nov 29");
-    expect(text(rows[0].querySelector(".tot"))).toBe("270mL 5:40 2 2 0");
-    expect(text(rows[1].querySelector(".notes"))).toBe("10:00 Bath");
+    expect($$(el, ".week").map(text)).toEqual(["Week 49Nov 30 – Dec 6", "Week 48Nov 23 – Nov 29"]);
+    expect(text(rows[0].querySelector(".tot"))).toBe("270 mL 2 5h 40m 2 0");
+    expect(text(rows[1].querySelector(".notes"))).toBe("Bath");
     expect(text($(el, ".foot"))).toBe("The log starts on Sunday, November 29, 2026.");
     rows[1].click();
     expect(ctx.open).toHaveBeenCalledWith("day", "2026-11-29");
@@ -151,12 +174,12 @@ describe("junior-journal-tab", () => {
     const entries = [{ id: "n1", kind: "comment", at: "2026-12-02T07:00:00+00:00", date: "2026-12-02", text: "Bath" }];
     const el = await tab("junior-journal-tab", { "babylog/entries": () => ({ entries, next: null }) });
     expect(callsOf(ctx, "babylog/entries")).toEqual([{ baby_id: "b1", limit: 50, kinds: ["comment", "photo"] }]);
-    expect(text($(el, ".filter.on"))).toBe("Notes & photos");
+    expect(text($(el, ".chip.on"))).toBe("Notes, photos");
     expect(text($(el, ".end"))).toBe("The start of the log");
-    $<HTMLElement>(el, '.filter[data-filter="all"]')!.click();
+    $<HTMLElement>(el, '.chip[data-filter="all"]')!.click();
     await settle(el);
     expect(callsOf(ctx, "babylog/entries")[1]).toEqual({ baby_id: "b1", limit: 50 });
-    $<HTMLElement>(el, '.filter[data-filter="journal"]')!.click(); // back, for other tests
+    $<HTMLElement>(el, '.chip[data-filter="journal"]')!.click(); // back, for other tests
     await settle(el);
   });
 });
@@ -177,14 +200,43 @@ describe("junior-statistics-tab", () => {
     expect(text($(el, ".dtitle"))).toBe("Wed, Dec 2, 2026");
     expect(text($(el, ".dsub"))).toBe("In progress: counted up to now");
     expect(text($(el, '.dv[data-m="milk"] .dn'))).toBe("270 mL");
+    expect(text($(el, ".big"))).toBe("270 mL");
     expect($$(el, "path.bar")).toHaveLength(2);
+    expect($$(el, "path.bar.on")).toHaveLength(1);
+    expect(text($(el, '.dv[data-m="sleep"]'))).toBe("Sleepnight 10h 00mnaps 5h 00m, longest 4h 00m 15h 00m");
     // Feeds: another unit, so the chart switches to it.
     $<HTMLElement>(el, '.chip[data-v="feeds"]')!.click();
     await el.updateComplete;
     expect(STATE.metrics).toEqual(["feeds"]);
-    expect(text($(el, ".what"))).toBe("Per day");
+    expect(text($(el, ".big"))).toBe("10");
     $<HTMLElement>(el, ".open-day")!.click();
     expect(ctx.open).toHaveBeenCalledWith("day", "2026-12-02");
     STATE.metrics = ["milk"];
+  });
+
+  it("averages the complete days, and shows several metrics side by side", async () => {
+    const buckets = [bucket("2026-11-30", { end: "2026-12-01", milk_ml: 600, wet: 4 }), bucket("2026-12-01"), bucket("2026-12-02", { milk_ml: 270, wet: 2 })];
+    const el = await tab("junior-statistics-tab", { "babylog/statistics": () => ({ period: "day", buckets, next: null, first_day: "2026-11-30" }) });
+    expect(text($(el, ".avgbox"))).toBe("average800 mL"); // not today, still running
+    for (const m of ["wet", "poopy"]) $<HTMLElement>(el, `.chip[data-v="${m}"]`)!.click();
+    await el.updateComplete;
+    expect($$(el, ".big").map(text)).toEqual(["2 wet", "3 poopy"]);
+    expect($(el, ".avgbox")).toBeNull();
+    STATE.metrics = ["milk"];
+  });
+
+  it("reads a week per day or in total", async () => {
+    STATE.period = "week";
+    const week = { start: "2026-11-23", end: "2026-11-30", days: 7, logged_days: 5, milk_ml: 5000 };
+    const el = await tab("junior-statistics-tab", { "babylog/statistics": () => ({ period: "week", buckets: [bucket("2026-11-23", week)], next: null, first_day: "2026-11-20" }) });
+    expect(text($(el, ".big"))).toBe("1,000 mL");
+    expect(text($(el, ".headline .dsub"))).toBe("Per logged day");
+    expect(text($(el, '.dv[data-m="milk"]'))).toBe("Milk5,000 mL in total 1,000 mL");
+    expect(text($(el, '.dv[data-m="feeds"]'))).toBe("Feeds1.6 bottles, 0.4 breast10 in total 2");
+    $<HTMLElement>(el, '[data-v="total"]')!.click();
+    await el.updateComplete;
+    expect(text($(el, ".big"))).toBe("5,000 mL");
+    $<HTMLElement>(el, '[data-v="avg"]')!.click();
+    STATE.period = "day";
   });
 });

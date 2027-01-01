@@ -27,7 +27,7 @@ def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
 
 @pytest.fixture
 def db_path(hass: HomeAssistant) -> Path:
-    return Path(hass.config.path("babylog", "babylog.db"))
+    return Path(hass.config.path(".storage", "babylog", "babylog.db"))
 
 
 @pytest.fixture

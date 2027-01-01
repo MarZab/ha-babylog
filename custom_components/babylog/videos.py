@@ -2,7 +2,7 @@
 
 A video entry is a photo record (`kind=photo`, gated behind `include_photos` like any photo)
 whose stored file is a video — a Live Photo clip or a plain clip. It is kept exactly as the user
-sent it under /config/babylog/ (store.py), next to a day's other photos; nothing derived is
+sent it under /config/.storage/babylog/ (store.py), next to a day's other photos; nothing derived is
 written there. The poster/thumbnail (a baseline JPEG) and the browser H.264/MP4 transcode are
 produced on demand through the kit's video feature (`_kit.video`, ffmpeg) and kept in the same
 disposable variant cache the image thumbnails use (pictures.py, under `.cache/babylog/`): cleared
@@ -34,8 +34,8 @@ MAX_BYTES = 200 * 1024 * 1024
 # The long edge of a derived poster: a list thumbnail, and the still-or-poster full view.
 POSTER_THUMB = 480
 POSTER_FULL = 1920
-# ?size=video serves this transcode tier (small, low-bitrate: Live Photos are short and autoplay).
-VIDEO_TIER = "preview"
+# ?size=video serves this preset of the kit, its smallest: long edge at most 960, 2 Mbit/s.
+VIDEO_TIER = "540p"
 # ISO base-media files (videos AND HEIC/HEIF/AVIF stills) begin with an `ftyp` box; its major
 # brand (bytes 8..12) tells them apart. These are still-image brands, never a video.
 _IMAGE_FTYP_BRANDS = frozenset(

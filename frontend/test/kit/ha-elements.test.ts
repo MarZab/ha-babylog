@@ -10,12 +10,15 @@ import { mdiCog } from "@mdi/js";
 import type { LitElement, PropertyDeclaration } from "lit";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { HaAdaptiveDialog } from "../../src/kit/ha/adaptive-dialog.js";
+import { HaBottomSheet } from "../../src/kit/ha/bottom-sheet.js";
 import { HaButton } from "../../src/kit/ha/button.js";
 import { HaDialog } from "../../src/kit/ha/dialog.js";
 import "../../src/kit/ha/dialog-footer.js";
 import { HaDropdownItem } from "../../src/kit/ha/dropdown-item.js";
 import { HaIconButton } from "../../src/kit/ha/icon-button.js";
 import { HaInput } from "../../src/kit/ha/input.js";
+import { getTopModal } from "../../src/kit/ha/internal/open-modals.js";
 import { HaSelect } from "../../src/kit/ha/select.js";
 import "../../src/kit/ha/split-panel.js";
 import "../../src/kit/ha/tab-group-tab.js";
@@ -149,6 +152,98 @@ describe("ha-dialog", () => {
     dialog.open = false;
     await closed;
     expect(events.at(-1)).toBe("closed");
+  });
+});
+
+describe("ha-bottom-sheet", () => {
+  it("opens and closes, and is the topmost modal meanwhile", async () => {
+    const sheet = await mount<HaBottomSheet>("ha-bottom-sheet", (s) => {
+      s.innerHTML = "<p>Body</p>";
+    });
+    const event = (name: string) => new Promise((r) => sheet.addEventListener(name, r, { once: true }));
+    const drawer = sheet.shadowRoot!.querySelector("wa-drawer")!;
+    const opened = event("opened");
+    sheet.open = true;
+    await opened;
+    expect(getTopModal()).toBe(drawer); // where a toast goes
+    const closed = event("closed");
+    sheet.open = false;
+    await closed;
+    expect(getTopModal()).not.toBe(drawer);
+  });
+
+  it("opens in its place again after a swipe closed it", async () => {
+    const sheet = await mount<HaBottomSheet>("ha-bottom-sheet", () => {});
+    const event = (name: string) => new Promise((r) => sheet.addEventListener(name, r, { once: true }));
+    const opened = event("opened");
+    sheet.open = true;
+    await opened;
+    sheet.style.setProperty("--dialog-transform", "translateY(220px)"); // where the finger let go
+    const closed = event("closed");
+    sheet.open = false;
+    await closed;
+    expect(sheet.style.getPropertyValue("--dialog-transform")).toBe("");
+  });
+});
+
+describe("ha-bottom-sheet with prevent-scrim-close", () => {
+  const open = async () => {
+    const sheet = await mount<HaBottomSheet>("ha-bottom-sheet", (s) => {
+      s.preventScrimClose = true;
+    });
+    const event = (name: string) => new Promise((r) => sheet.addEventListener(name, r, { once: true }));
+    const opened = event("opened");
+    sheet.open = true;
+    await opened;
+    return { sheet, closed: event("closed") };
+  };
+
+  it("stays open on Escape with the focus elsewhere, and closes with its own button", async () => {
+    const { sheet, closed } = await open();
+    const drawer = sheet.shadowRoot!.querySelector("wa-drawer") as HTMLElement & { open: boolean };
+    const asked = new Promise<Event>((r) => drawer.addEventListener("wa-hide", r, { once: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect((await asked).defaultPrevented).toBe(true);
+    expect([sheet.open, drawer.open]).toEqual([true, true]);
+    const close = document.createElement("button");
+    close.dataset.dialog = "close";
+    drawer.append(close); // happy-dom does not take the click of a slotted one through the drawer
+    close.click();
+    await closed;
+    expect(sheet.open).toBe(false);
+  });
+
+  it("closes when its open is set to false", async () => {
+    const { sheet, closed } = await open();
+    sheet.open = false;
+    await closed;
+  });
+});
+
+describe("ha-adaptive-dialog", () => {
+  const on = async (width: number) => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) =>
+      Object.assign(new EventTarget(), {
+        media: query,
+        matches: width <= Number(/max-width: (\d+)px/.exec(query)?.[1] ?? -1),
+      })) as unknown as typeof window.matchMedia;
+    try {
+      return await mount<HaAdaptiveDialog>("ha-adaptive-dialog", (d) => {
+        d.headerTitle = "Title";
+      });
+    } finally {
+      window.matchMedia = original;
+    }
+  };
+
+  it("is a dialog on a large screen and a bottom sheet on a phone", async () => {
+    const large = (await on(1200)).shadowRoot!;
+    expect(large.querySelector("ha-dialog")).toBeInstanceOf(HaDialog);
+    expect(large.querySelector("ha-bottom-sheet")).toBeNull();
+    const phone = (await on(390)).shadowRoot!;
+    expect(phone.querySelector("ha-bottom-sheet")).toBeInstanceOf(HaBottomSheet);
+    expect(phone.querySelector("#ha-dialog-title")!.textContent!.trim()).toBe("Title");
   });
 });
 

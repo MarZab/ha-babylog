@@ -13,15 +13,18 @@
 // sidebar on narrow screens), calls firstHass() once when hass is first set, reloads (reconnected())
 // when the connection comes back after a drop, shows errors, keeps subscribe()'s live updates
 // while it is on the page, and sets the theme variables the page lacks (ThemeController).
+// navigate() changes the address, only while it is the panel's; addressChanged() gets each one.
 //
 // The toolbar, left to right: renderToolbarStart() (the menu button; override it for a back
 // button, or add after super.renderToolbarStart()), heading() (text or a template), then
-// renderActions() (icon buttons, a menu). renderTabs() is a row under it (a tab group).
+// renderActions() (icon buttons, a menu). renderTabs() is a row under it (a tab group),
+// renderBottom() one at the bottom of a panel that fills the screen (static fill).
 // Override render() only for a layout of its own; renderToolbar() is the whole toolbar.
 
 import {
   css,
   type CSSResultGroup,
+  type CSSResultOrNative,
   html,
   LitElement,
   nothing,
@@ -31,6 +34,7 @@ import {
 
 import { language, type Loc, loc, timeZone } from "./dates.js";
 import { errorText } from "./errors.js";
+import { KeyboardController } from "./keyboard.js";
 import { Subscriptions } from "./subscriptions.js";
 import { ThemeController } from "./theme-controller.js";
 import { showToast, type Toast } from "./toast.js";
@@ -40,6 +44,23 @@ import type { HomeAssistant, PanelInfo, WsMessage } from "./types.js";
 const empty = (part: unknown): boolean => part === nothing || part == null || part === "";
 
 export { errorText } from "./errors.js";
+
+/** The layout of a panel with `static fill`, kept when a panel replaces `styles`. */
+const FILL = css`
+  :host([fill]) {
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    box-sizing: border-box;
+    height: calc(100dvh - var(--_top, 0px));
+    overflow: hidden;
+    /* as Home Assistant pads a panel: the sidebar takes the inset on its side */
+    --kit-inset-top: var(--safe-area-inset-top, 0px);
+    --kit-inset-right: var(--safe-area-content-inset-right, var(--safe-area-inset-right, 0px));
+    --kit-inset-bottom: var(--safe-area-inset-bottom, 0px);
+    --kit-inset-left: var(--safe-area-content-inset-left, var(--safe-area-inset-left, 0px));
+  }
+`;
 
 export abstract class KitPanel extends LitElement {
   // Typed as PropertyDeclarations so subclasses can declare their own (Lit merges them).
@@ -57,12 +78,20 @@ export abstract class KitPanel extends LitElement {
   declare route?: { prefix: string; path: string };
   declare error: string;
 
+  /** true: the panel fills the screen, edge to edge, and scrolls inside itself. Keep your own bars
+   * clear of the notch and the home bar with --kit-inset-top, -right, -bottom and -left. */
+  static fill = false;
+
   private _started = false;
 
   constructor() {
     super();
     this.narrow = false;
     this.error = "";
+  }
+
+  protected static finalizeStyles(styles?: CSSResultGroup): CSSResultOrNative[] {
+    return [...(this.fill ? [FILL] : []), ...super.finalizeStyles(styles)];
   }
 
   // Typed as CSSResultGroup so subclasses can add theirs: [KitPanel.styles, css`...`].
@@ -74,11 +103,20 @@ export abstract class KitPanel extends LitElement {
       color: var(--primary-text-color);
       font-family: var(--ha-font-family-body, Roboto, sans-serif);
     }
+    :host([fill]) :is(.toolbar, .tabs) {
+      flex: none;
+    }
+    :host([fill]) main {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
     .toolbar {
       display: flex;
       align-items: center;
-      height: var(--header-height, 56px);
-      padding: 0 12px;
+      height: calc(var(--header-height, 56px) + var(--kit-inset-top, 0px));
+      padding: var(--kit-inset-top, 0px) calc(12px + var(--kit-inset-right, 0px)) 0 calc(12px + var(--kit-inset-left, 0px));
       box-sizing: border-box;
       background: var(--app-header-background-color, var(--primary-background-color));
       color: var(--app-header-text-color, var(--primary-text-color));
@@ -103,9 +141,20 @@ export abstract class KitPanel extends LitElement {
       background: var(--app-header-background-color, var(--primary-background-color));
       color: var(--app-header-text-color, var(--primary-text-color));
       border-bottom: var(--app-header-border-bottom, none);
+      padding: 0 var(--kit-inset-right, 0px) 0 var(--kit-inset-left, 0px);
     }
     main {
-      padding: 16px 24px;
+      padding: 16px calc(24px + var(--kit-inset-right, 0px)) calc(16px + var(--_end, var(--kit-inset-bottom, 0px)))
+        calc(24px + var(--kit-inset-left, 0px));
+    }
+    main.above {
+      --_end: 0px; /* the row below it has the home bar's space */
+    }
+    .bottom {
+      flex: none;
+      padding: 0 var(--kit-inset-right, 0px) var(--kit-inset-bottom, 0px) var(--kit-inset-left, 0px);
+      background: var(--card-background-color);
+      border-top: 1px solid var(--divider-color);
     }
     .error {
       color: var(--error-color);
@@ -145,6 +194,12 @@ export abstract class KitPanel extends LitElement {
 
   /** A row under the toolbar (a tab group); nothing by default. */
   protected renderTabs(): unknown {
+    return nothing;
+  }
+
+  /** With `static fill`, a fixed row at the bottom, above the home bar and the phone's keyboard;
+   * nothing by default. */
+  protected renderBottom(): unknown {
     return nothing;
   }
 
@@ -206,14 +261,91 @@ export abstract class KitPanel extends LitElement {
     this._subscriptions.remove(msg);
   }
 
+  /** The panel's address, such as "/pantry". */
+  protected get base(): string {
+    return this.route?.prefix || `/${this.panel?.url_path ?? ""}`;
+  }
+
+  /** The address within the panel, such as "/shelf/jams?sort=name", encoded. null once the browser is
+   * at another page's, which is before Home Assistant removes the panel. */
+  protected get address(): string | null {
+    const { pathname, search } = window.location;
+    return this._within(pathname) ? pathname.slice(this.base.length) + search : null;
+  }
+
+  private _within(pathname: string): boolean {
+    return pathname === this.base || pathname.startsWith(`${this.base}/`);
+  }
+
+  /** Called with each new address: when the panel opens, and after navigate(), a link or the back
+   * button. */
+  protected addressChanged(_address: string): void {}
+
+  private _addressTold: string | null = null;
+
+  private readonly _tellAddress = (): void => {
+    const { address } = this;
+    if (address === null || address === this._addressTold) return;
+    this._addressTold = address;
+    this.addressChanged(address);
+  };
+
+  /** Go to an address in the panel; `replace` replaces the current step in the browser's history.
+   * Does nothing once the user has left the panel. */
+  navigate(path: string, replace = false): void {
+    if (!this.isConnected || this.address === null) return;
+    const to = new URL(this.base + (/^[/?]|^$/.test(path) ? path : `/${path}`), window.location.origin);
+    if (!this._within(to.pathname) || to.href === window.location.href) return;
+    const url = to.pathname + to.search + to.hash;
+    // as Home Assistant's navigate(), which reads the previous page from the history's state
+    const { history, location } = window;
+    const { root, from } = (history.state ?? {}) as { root?: boolean; from?: string };
+    const kept = { ...(root ? { root } : {}), ...(from === undefined ? {} : { from }) };
+    if (replace) history.replaceState(Object.keys(kept).length ? kept : null, "", url);
+    else history.pushState({ from: location.pathname + location.search }, "", url);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace } }));
+  }
+
+  private _still?: HTMLStyleElement;
+  private _around?: ResizeObserver;
+
+  /** Covers the padding Home Assistant puts around a panel for the notch and the home bar. */
+  private readonly _fit = (): void => {
+    const around = this.parentElement && getComputedStyle(this.parentElement);
+    const side = (name: "Top" | "Right" | "Bottom" | "Left"): string =>
+      `${-(parseFloat(around?.[`padding${name}`] ?? "") || 0)}px`;
+    this.style.margin = `${side("Top")} ${side("Right")} ${side("Bottom")} ${side("Left")}`;
+    this.style.setProperty("--_top", `${Math.max(0, this.getBoundingClientRect().top + window.scrollY)}px`);
+  };
+
   connectedCallback(): void {
     super.connectedCallback();
+    if ((this.constructor as typeof KitPanel).fill) {
+      this.toggleAttribute("fill", true);
+      this._fit();
+      window.addEventListener("resize", this._fit);
+      // rotating the phone changes that padding, sometimes after the resize
+      this._around = new ResizeObserver(this._fit);
+      if (this.parentElement) this._around.observe(this.parentElement);
+      // a rule, not an inline style: there is nothing to restore, whichever panel leaves first
+      this._still = document.createElement("style");
+      this._still.textContent = "html, body { overscroll-behavior: none !important; }";
+      document.head.append(this._still);
+    }
+    window.addEventListener("location-changed", this._tellAddress);
+    window.addEventListener("popstate", this._tellAddress);
+    this._tellAddress();
     if (this._started) this._watchConnection(); // re-attached after a disconnect
     this._subscriptions.connected();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this._still?.remove();
+    window.removeEventListener("resize", this._fit);
+    this._around?.disconnect();
+    window.removeEventListener("location-changed", this._tellAddress);
+    window.removeEventListener("popstate", this._tellAddress);
     this._offReady?.();
     this._offReady = undefined;
     this._subscriptions.disconnected();
@@ -234,15 +366,21 @@ export abstract class KitPanel extends LitElement {
    * light or dark as Home Assistant is. */
   private readonly _kitTheme = new ThemeController(this, () => this.hass?.themes);
 
+  /** Keeps the panel's dialogs, sheets and bars above the phone's keyboard. */
+  private readonly _keyboard = new KeyboardController(this);
+
   render() {
     const tabs = this.renderTabs();
+    const bottom = this.renderBottom();
+    const above = !empty(bottom);
     return html`
       ${this.renderToolbar()}
       ${empty(tabs) ? nothing : html`<div class="tabs">${tabs}</div>`}
-      <main>
+      <main class=${above ? "above" : ""}>
         ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
         ${this.renderContent()}
       </main>
+      ${above ? html`<div class="bottom">${bottom}</div>` : nothing}
     `;
   }
 

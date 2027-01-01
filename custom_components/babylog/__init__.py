@@ -1,6 +1,6 @@
 """Junior baby log: records synced from the iOS app, plus latest-state sensors.
 
-The records live in /config/babylog/babylog.db (store.py, db.py), which Home
+The records live in /config/.storage/babylog/babylog.db (store.py, db.py), which Home
 Assistant backups include (backup.py keeps the file consistent while they copy
 it). Removing the integration leaves the database in place; adding it again
 picks the records up (async_remove_entry).
@@ -27,6 +27,7 @@ from ._kit.remove import async_remove_data
 from .const import BINARY_SENSOR_KEYS, DB_FILE, DB_FOLDER, DOMAIN, PANEL_URL_PATH, SENSOR_KEYS
 from .db import DatabaseError
 from .entity import device_identifier
+from .moving import async_move_files
 from .pairing import async_setup_pairing
 from .services import async_register_services
 from .store import BabyLogStore
@@ -64,6 +65,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: BabyLogConfigEntry) -> bool:
+    await async_move_files(hass, entry)
     store = BabyLogStore(hass)
     try:
         await store.async_open()
@@ -115,11 +117,13 @@ def _remove_retired_entities(hass: HomeAssistant, entry: BabyLogConfigEntry) -> 
             registry.async_remove(reg.entity_id)
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Version 1 kept its files in /config/babylog/: the setup moves them, then raises the
+    version (moving.py)."""
+    return True
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: BabyLogConfigEntry) -> bool:
-    # A reload keeps the panel (see PANEL); disabling the entry takes it away. Home Assistant sets
-    # disabled_by before it unloads the entry.
-    if entry.disabled_by:
-        async_remove_panel(hass, PANEL)
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 

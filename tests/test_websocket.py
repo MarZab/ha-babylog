@@ -65,7 +65,7 @@ async def test_babies(ws) -> None:
                 "id": BABY,
                 "name": "Ana",
                 "first_day": "2026-10-31",
-                "settings": {"breastfeeding": True},
+                "settings": {"breastfeeding": True, "large_text": True},
             }
         ]
     }
@@ -94,11 +94,30 @@ async def test_today_has_predictions_from_midnight(ws) -> None:
     assert day["forecast"]["past"]  # logged since midnight, inline
 
 
+async def test_just_after_midnight_the_last_entries_are_yesterdays(ws, freezer) -> None:
+    for kind, at, fields in (
+        ("diaper", "10", {"wet": True}),
+        ("bottle", "20", {"end": "2026-11-07T23:30:00+00:00", "amount_ml": 90}),
+        ("sleep", "40", {}),  # still running
+    ):
+        await ws("babylog/entry/add", kind=kind, at=f"2026-11-07T23:{at}:00+00:00", **fields)
+    freezer.move_to("2026-11-08T00:05:00+00:00")
+    day = await ws("babylog/day", date="2026-11-08")
+    assert day["today"]
+    assert day["entries"] == []
+    assert [(e["kind"], e["at"][11:16], e["end"] and e["end"][11:16]) for e in day["last"]] == [
+        ("bottle", "23:20", "23:30"),
+        ("sleep", "23:40", None),
+        ("diaper", "23:10", None),
+    ]
+
+
 async def test_other_days_have_no_predictions(ws) -> None:
     day = await ws("babylog/day", date="2026-11-03")
     assert not day["today"]
     assert day["prediction"] is None
     assert day["forecast"] is None
+    assert day["last"] == []
     assert day["summary"]["feeds"] == 7
 
 
@@ -284,14 +303,14 @@ async def test_entries_of_every_kind(ws, entry: MockConfigEntry) -> None:
 
 
 async def test_baby_settings(hass: HomeAssistant, ws, entry: MockConfigEntry, db_path) -> None:
-    assert (await ws("babylog/baby/settings", breastfeeding=False))["settings"] == {
-        "breastfeeding": False
-    }
-    assert (await ws("babylog/babies"))["babies"][0]["settings"] == {"breastfeeding": False}
+    settings = {"breastfeeding": False, "large_text": False}
+    await ws("babylog/baby/settings", breastfeeding=False)
+    assert (await ws("babylog/baby/settings", large_text=False))["settings"] == settings
+    assert (await ws("babylog/babies"))["babies"][0]["settings"] == settings
     # Kept in the database across a reload.
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    assert entry.runtime_data.baby_settings(BABY) == {"breastfeeding": False}
+    assert entry.runtime_data.baby_settings(BABY) == settings
     assert (await ws.fail("babylog/baby/settings", baby_id="nobody", breastfeeding=True))[
         "code"
     ] == "not_found"

@@ -1,218 +1,230 @@
-// <junior-stats>: the Day tab's three stat tiles (Fed / Slept / Diaper) for one day. On today each
-// tile leads with how long ago the last one was, then what is coming ("hungry in ~40m"), then the
-// running total (small, muted); on a past day the total leads. Shown in the Day tab's side column:
-// stacked on desktop, a 3-up strip above everything on phones.
+// <junior-stats>: the Day tab's rows Fed / Slept / Diaper. On today each leads with how long ago the last
+// one was (or how long it is running), then what is coming, the totals and its buttons (quicklog.ts);
+// on a past day the totals lead and there are no buttons.
 //
-//   el.day = DayData   // the day's babylog/day (summary + entries, for the live state)
+//   el.ctx = ctx; el.day = DayData   // the day's babylog/day
 
-import { css, html, LitElement, nothing, type PropertyDeclarations, type TemplateResult } from "lit";
+import { css, html, nothing, type TemplateResult } from "lit";
 
-import { baseStyles, C, hm } from "./common.js";
-import { nextDiaperAt, running, toNext } from "./quicklog.js";
-import type { DayData } from "./types.js";
+import { dot, hm, ICON, pad, type Tint } from "./common.js";
+import { JuniorQuicklog, knownEntries, nextDiaperAt, toNext } from "./quicklog.js";
 
 const FEED_KINDS = ["bottle", "feeding"];
+const TICK_MS = 10_000; // the times move by the minute
 const ms = (iso: string): number => new Date(iso).getTime();
 
-type Big = { num: string; unit?: string };
+/** Minutes with their hours, also when there are none: "0h 25m". */
+const time = (min: number): string => (min < 60 ? `0h ${pad(min)}m` : hm(min));
 
-export class JuniorStats extends LitElement {
-  static properties: PropertyDeclarations = { day: { attribute: false } };
-  declare day?: DayData;
-  _tick = 0; // bumped every second while a session runs, to redraw the live timers
+/** "1h 20m" or "420 mL" with its units in <small>. */
+const value = (text: string): TemplateResult[] =>
+  text.split(" ").map((part, i) => {
+    const [, digits, unit] = /^([\d.,]*)(.*)$/.exec(part)!;
+    return html`${i ? " " : ""}${digits}${unit && (digits || i) ? html`<small>${unit}</small>` : unit}`;
+  });
+
+interface Row {
+  tint: Tint;
+  icon: string;
+  label: string;
+  big: string;
+  next?: string;
+  sub: [string, string | TemplateResult];
+  actions?: TemplateResult;
+}
+
+export class JuniorStats extends JuniorQuicklog {
   _timer?: ReturnType<typeof setInterval>;
 
   connectedCallback(): void {
     super.connectedCallback();
-    this._syncTimer();
+    this._timer = setInterval(() => {
+      if (this.day?.today) this.requestUpdate();
+    }, TICK_MS);
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this._stopTimer();
-  }
-
-  updated(): void {
-    this._syncTimer();
-  }
-
-  _syncTimer(): void {
-    const live = Boolean(this.day?.today && (running(this.day?.entries, FEED_KINDS) || running(this.day?.entries, ["sleep"])));
-    if (live && !this._timer) this._timer = setInterval(() => void this._tickNow(), 1000);
-    else if (!live) this._stopTimer();
-  }
-
-  _tickNow(): void {
-    this._tick++;
-    this.requestUpdate();
-  }
-
-  _stopTimer(): void {
-    if (this._timer) {
-      clearInterval(this._timer);
-      this._timer = undefined;
-    }
+    clearInterval(this._timer);
   }
 
   render(): TemplateResult | typeof nothing {
     if (!this.day) return nothing;
-    void this._tick; // read, so the ticker redraws the live timers
-    const d = this.day;
-    const s = d.summary, st = d.day;
-    const today = d.today;
-    const now = Date.now();
-    const entries = d.entries ?? [];
-    const runningFeed = running(entries, FEED_KINDS);
-    const sleepNow = running(entries, ["sleep"]);
-    const sinceMin = (iso: string | null | undefined): number | null => (iso == null ? null : Math.max(0, Math.round((now - ms(iso)) / 60000)));
-    const agoBig = (iso: string | null | undefined): Big => {
-      const min = sinceMin(iso);
-      return min == null ? { num: "–" } : min < 1 ? { num: "just now" } : { num: hm(min), unit: "ago" };
-    };
-    const pct = (v: number | null): TemplateResult | typeof nothing =>
-      v == null ? nothing : html` · <span class="p" style="color:${v > 100 ? "var(--c-ok)" : "var(--c-under)"}">${v}%</span>`;
+    return html`<div class="stats">${(this.day.today ? this._today() : this._past()).map((r) => this._row(r))}</div>
+      ${this._error ? html`<div class="err" role="alert">${this._error}</div>` : nothing}`;
+  }
 
-    const lastFeed = entries.find((e) => FEED_KINDS.includes(e.kind));
-    const diapers = entries.filter((e) => e.kind === "diaper");
-
-    // Time to the next of each: feed/sleep from the server forecast (feeds are predicted
-    // through the night too), the diaper from today's own interval.
-    const events = d.forecast?.events ?? [];
-    const likelyMs = (e: { likely: string } | undefined): number | null => (e ? ms(e.likely) : null);
-    const feedNext = toNext(likelyMs(events.find((e) => e.type === "feed")), now);
-    const sleepNext = toNext(likelyMs(events.find((e) => e.type !== "feed")), now);
-    const diaperNext = toNext(nextDiaperAt(diapers.map((e) => ms(e.at))), now);
-    // Say what is coming, not just when: "hungry in ~40m", "wakes up in ~2h", …
-    const phrase = (lead: string, due: string, n: string): string => (n === "–" ? "" : n === "due" ? due : `${lead} ${n}`);
-
-    const feeds = `${s.feeds} feed${s.feeds === 1 ? "" : "s"}`;
-    const feedBig: Big = today ? (runningFeed ? { num: "feeding", unit: "now" } : agoBig(lastFeed?.end ?? lastFeed?.at)) : { num: `${s.milk_ml} mL` };
-    const feedSub = today ? html`${s.milk_ml} mL · ${feeds}` : feeds;
-    const sleepBig: Big = today
-      ? (sleepNow ? { num: "asleep", unit: hm(sinceMin(sleepNow.at) ?? 0) } : agoBig(entries.find((e) => e.kind === "sleep")?.end))
-      : { num: hm(st.sleep_min) };
-    const sleepSub = today ? html`${hm(st.sleep_min)}${pct(s.sleep_pct)}` : `night ${hm(st.night_sleep_min)} · naps ${hm(st.day_sleep_min)}`;
-    const diaperBig: Big = today ? agoBig(diapers[0]?.at) : { num: String(st.diapers) };
-    const diaperSub = `${st.wet} wet · ${st.poopy} poopy`;
-    const sleepPhrase = sleepNow ? phrase("wakes up in", "waking up", sleepNext) : phrase("sleeps in", "ready to sleep", sleepNext);
-
-    // On today the "next" row is always rendered (empty when there is no estimate) and given a
-    // fixed height, so every tile has the same rows at the same heights and their lines line up.
-    const stat = (k: string, color: string, big: Big, next: string | null, sub: TemplateResult | string, fill: number | null): TemplateResult => html`
-      <div class="qstat">
-        ${fill == null ? nothing : html`<div class="fill" style="height:${Math.min(fill, 100)}%;background:${color}"></div>`}
-        <div class="in">
-          <div class="k"><i style="background:${color}"></i>${k}</div>
-          <div class="big"><b>${big.num}</b>${big.unit ? html`<span class="u">${big.unit}</span>` : nothing}</div>
-          ${next === null ? nothing : html`<div class="n" style="color:${color}">${next}</div>`}
-          <div class="sub">${sub}</div>
-        </div>
-      </div>`;
-    return html`<div class="stats">
-      ${stat("Fed", C.bottle, feedBig, today ? phrase("hungry in", "hungry now", feedNext) : null, feedSub, s.milk_pct)}
-      ${stat("Slept", C.sleep, sleepBig, today ? sleepPhrase : null, sleepSub, s.sleep_pct)}
-      ${stat("Diaper", C.wet, diaperBig, today ? phrase("diaper in", "diaper due", diaperNext) : null, diaperSub, null)}
+  _row(r: Row): TemplateResult {
+    return html`<div class="card row t-${r.tint}">
+      <div class="k">${dot(r.tint, r.icon)}${r.label}</div>
+      <div class="big">${value(r.big)}</div>
+      ${r.next === undefined ? nothing : html`<div class="n">${r.next}</div>`}
+      <div class="sub ${r.actions ? "" : "end"}"><span>${r.sub[0]}</span><span>${r.sub[1]}</span></div>
+      ${r.actions ? html`<div class="acts">${r.actions}</div>` : nothing}
     </div>`;
   }
 
+  _feeds(): string {
+    const n = this.day!.summary.feeds;
+    return `${n} feed${n === 1 ? "" : "s"}`;
+  }
+
+  _today(): Row[] {
+    const d = this.day!;
+    const { summary: s, day: st } = d;
+    const now = Date.now();
+    const known = knownEntries(d);
+    const since = (iso: string | null | undefined): number | null => (iso == null ? null : Math.max(0, Math.round((now - ms(iso)) / 60000)));
+    const ago = (iso: string | null | undefined): string => {
+      const min = since(iso);
+      return min == null ? "–" : min < 1 ? "now" : time(min);
+    };
+    // Time to the next of each: feed and sleep from the server's forecast (feeds are predicted
+    // through the night too), the diaper from today's own interval.
+    const events = d.forecast?.events ?? [];
+    const likely = (e: { likely: string } | undefined): number | null => (e ? ms(e.likely) : null);
+    const diapers = (d.entries ?? []).filter((e) => e.kind === "diaper");
+    // What is coming, not just when: "hungry in ~40m", "wakes up in ~2h", …; empty without an estimate.
+    const phrase = (lead: string, due: string, at: number | null): string => {
+      const n = toNext(at, now);
+      return n === "–" ? "" : n === "due" ? due : `${lead} ${n}`;
+    };
+    const feed = this._runningFeed;
+    const sleep = this._runningSleep;
+    const lastFeed = known.find((e) => FEED_KINDS.includes(e.kind));
+    const sleepAt = likely(events.find((e) => e.type !== "feed"));
+    return [
+      {
+        tint: "feed", icon: ICON.bottle, label: feed ? "Feeding" : "Fed",
+        big: feed ? time(since(feed.at)!) : ago(lastFeed?.end ?? lastFeed?.at),
+        next: phrase("hungry in", "hungry now", likely(events.find((e) => e.type === "feed"))),
+        sub: [`${s.milk_ml} mL`, this._feeds()], actions: this._feedBtn(),
+      },
+      {
+        tint: "sleep", icon: ICON.sleep, label: sleep ? "Asleep" : "Slept",
+        big: sleep ? time(since(sleep.at)!) : ago(known.find((e) => e.kind === "sleep")?.end),
+        next: sleep ? phrase("wakes up in", "waking up", sleepAt) : phrase("sleeps in", "ready to sleep", sleepAt),
+        sub: [hm(st.sleep_min), s.sleep_pct == null ? "" : html`<abbr title="Compared with a usual day">${s.sleep_pct}%</abbr>`],
+        actions: this._sleepBtn(),
+      },
+      {
+        tint: "wet", icon: ICON.diaper, label: "Diaper",
+        big: ago(known.find((e) => e.kind === "diaper")?.at),
+        next: phrase("diaper in", "diaper due", nextDiaperAt(diapers.map((e) => ms(e.at)))),
+        sub: [`${st.wet} wet`, `${st.poopy} poopy`], actions: html`${this._diaperBtn("wet")}${this._diaperBtn("poopy")}`,
+      },
+    ];
+  }
+
+  _past(): Row[] {
+    const { summary: s, day: st } = this.day!;
+    return [
+      { tint: "feed", icon: ICON.bottle, label: "Fed", big: `${s.milk_ml} mL`, sub: [this._feeds(), ""] },
+      { tint: "sleep", icon: ICON.sleep, label: "Slept", big: hm(st.sleep_min), sub: [`night ${hm(st.night_sleep_min)}`, `naps ${hm(st.day_sleep_min)}`] },
+      { tint: "wet", icon: ICON.diaper, label: st.diapers === 1 ? "Diaper" : "Diapers", big: String(st.diapers), sub: [`${st.wet} wet`, `${st.poopy} poopy`] },
+    ];
+  }
+
   static styles = [
-    baseStyles,
+    JuniorQuicklog.styles,
     css`
       :host {
-        display: block;
-        /* kept in step with common.ts C.* (the css tag cannot interpolate the string constants). */
-        --c-bottle: #e8895f;
-        --c-sleep: #a79ad9;
-        --c-wet: #6cc5ad;
-        --c-poopy: #c99e62;
-        --c-ok: #4a9c7e;
-        --c-under: #e8895f;
+        container-type: inline-size;
       }
-      /* Desktop: the tiles stack down the narrow side column. Phones lay them 3-up (below). */
       .stats {
         display: grid;
-        grid-template-columns: 1fr;
-        gap: 10px;
+        gap: 8px;
       }
-      .qstat {
-        background: var(--card-background-color);
-        border: 1px solid var(--divider-color);
-        border-radius: 12px;
-        padding: 9px 11px;
-        position: relative;
-        overflow: hidden;
+      .card.row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        grid-template-rows: auto auto auto;
+        column-gap: 10px;
+        align-items: center;
+        padding: 12px;
       }
-      .qstat .fill {
-        position: absolute;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        opacity: 0.16;
-      }
-      .qstat .in {
-        position: relative;
-        height: 100%;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-evenly;
-        gap: 4px;
-      }
-      .qstat .k {
+      .k {
         display: flex;
         align-items: center;
-        gap: 6px;
-        font-size: 12px;
+        gap: 8px;
+        font-size: calc(var(--f2) - 1px);
         color: var(--secondary-text-color);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
       }
-      .qstat .k i {
-        width: 9px;
-        height: 9px;
-        border-radius: 3px;
-        flex: none;
+      .k .dot {
+        width: 28px;
+        height: 28px;
       }
-      /* Time ago leads, big (a prominent number with a small unit); "next up" is the prominent,
-         tinted line; the total is small and muted. */
-      .qstat .big {
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+      .k .icon {
+        width: 18px;
+        height: 18px;
       }
-      .qstat .big b {
-        font-size: 20px;
+      .big {
+        grid-column: 1;
+        font-size: 24px;
         font-weight: 700;
-      }
-      .qstat .big .u {
-        font-size: 11px;
-        color: var(--secondary-text-color);
-        margin-left: 3px;
-      }
-      .qstat .n {
-        font-size: 12.5px;
-        font-weight: 600;
-        line-height: 1.25;
-        /* two lines reserved, so a wrapping phrase and a short one keep the rows aligned */
-        min-height: 2.5em;
+        line-height: 1.1;
+        margin-top: 4px;
+        white-space: nowrap;
+        word-spacing: -0.12em;
         font-variant-numeric: tabular-nums;
       }
-      .qstat .sub {
-        font-size: 11px;
+      .big small {
+        font-size: 0.55em;
+      }
+      /* The Large text setting: the times twice the size they had, smaller on narrow phones. */
+      :host([large-text]) .big {
+        font-size: clamp(28px, 10.4cqi, 40px);
+      }
+      @container (max-width: 325px) {
+        :host([large-text]) .big {
+          font-size: 27px;
+        }
+      }
+      /* Under the totals too, and with its line kept when there is no estimate: the rows stay put. */
+      .n {
+        grid-column: 1 / 3;
+        min-height: 1.3em;
+        margin-top: 2px;
+        font-size: calc(var(--f2) - 1px);
+        font-weight: 500;
+        line-height: 1.3;
+        color: var(--tint-text);
+        font-variant-numeric: tabular-nums;
+      }
+      .sub {
+        grid-column: 2;
+        grid-row: 1 / 3;
+        align-self: end;
+        display: flex;
+        flex-direction: column;
+        font-size: calc(var(--f1) - 0.5px);
+        line-height: 1.4;
         color: var(--secondary-text-color);
         white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
       }
-      .qstat .p {
-        font-weight: 600;
+      .sub.end {
+        grid-column: 2 / 4;
+        text-align: right;
       }
-      @media (max-width: 870px) {
-        .stats {
-          grid-template-columns: 1fr 1fr 1fr;
-          grid-auto-rows: 1fr; /* the three tiles share one row, same height */
-          gap: 8px;
-        }
+      .sub abbr {
+        text-decoration: none;
+      }
+      .acts {
+        grid-column: 3;
+        grid-row: 1 / 4;
+        align-self: stretch;
+        width: 112px;
+        display: grid;
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(0, 1fr);
+        gap: 6px;
+      }
+      .acts .act + .act,
+      .acts .act:not(:only-child) {
+        font-size: calc(var(--f2) - 3px);
+      }
+      .err {
+        margin-top: 8px;
       }
     `,
   ];

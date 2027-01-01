@@ -39,17 +39,18 @@ mise run format           # Apply ruff fixes and formatting
 mise run frontend:build   # Build the frontend into custom_components/<domain>/frontend
 mise run frontend:test    # Frontend tests (Vitest, happy-dom; args go to vitest)
 mise run frontend:type    # TypeScript check of the frontend (tsc --noEmit)
-mise run hassfest         # Validate with hassfest of the latest HA, as CI does
+mise run hassfest         # Validate with hassfest of the HA the tests run on
 mise run kit:ha           # Move tests and dev HA to another Home Assistant
+mise run kit:lock         # Lock with the versions Home Assistant fixes (--upgrade)
 mise run kit:status       # Kit version, newest release, edited kit files
 mise run kit:update       # Pull ha-integration-kit's changes (copier update)
 mise run lint             # ruff check and format check, workflow audit
-mise run release          # Show the version, or release one (VERSION|patch|minor|...)
+mise run release          # Show the version, or release VERSION
 mise run setup            # Install the dev tools; test installs the rest on first use
 mise run test             # Run the tests (extra arguments go to pytest)
 mise run type             # mypy --strict on the integration
-mise run weekly:beta      # Weekly: the tests on the newest Home Assistant beta
-mise run weekly:stable    # Weekly: the tests on the newest Home Assistant
+mise run weekly:beta      # Weekly: tests and hassfest on the newest HA beta
+mise run weekly:stable    # Weekly: tests and hassfest on the newest HA release
 ```
 
 ## Start a component
@@ -157,7 +158,15 @@ More: https://marzab.github.io/ha-integration-kit/backend/actions/
 
 - `_kit/database.py` (`DatabaseAccess`: executor, one call at a time), `sqlite.py`
   (`open_database`: versions, upgrades), `rows.py` (tables as Python), `backup.py` (writes wait during a backup).
-- The file is `hass.config.path(DOMAIN, "<name>.db")`, also listed in `kept` of `remove.py`.
+- The file is `data_folder(hass, DOMAIN) / "<name>.db"` (`remove.py`: `.storage/<domain>/`), also
+  listed in `kept`. Other records go there too; what can be made again goes into `.cache/<domain>/`.
+- Never name a Store just `<domain>`: its file would be where the folder goes.
+- Files kept elsewhere move in `async_setup_entry`, before the database opens: rename the whole
+  folder, stop with a `ConfigEntryError` when it is a link, both places have files or the rename
+  fails, then raise the entry's version. It needs the flow's `VERSION` raised and an
+  `async_migrate_entry` that returns True for the old one and leaves it. The old folder is missing
+  only when `iterdir()` raises `FileNotFoundError`, not when `exists()` is False. With more than one
+  entry, check and rename under one lock.
 - A new component has `database.py` (one example table, the store, `database_path`), `backup.py`,
   the open and close in `__init__.py`, `kept` on removal and the file's facts in diagnostics.
 - A feature added later brings none of that: write `backup.py` yourself (no test asks for it):
@@ -246,8 +255,8 @@ More: https://marzab.github.io/ha-integration-kit/backend/http/
 - Keep the cache under `.cache/<domain>/`: backups skip it and removing the integration clears it.
 - A budget below the working set makes a repeating scan all misses; a budget of 0 turns it off.
 - Bump imaging's `VERSION` when `render()` output changes; video's variants in the cache stay.
-- Public for an editor of JPEG metadata: `jpeg_segments`, `is_exif`, `is_xmp`,
-  `STANDALONE_MARKERS`, `crs_prefix`, `valid_orientation` and `picture_unreadable`. A `_kit` name
+- Public for reading a picture's metadata: `jpeg_segments`, `is_xmp`, `STANDALONE_MARKERS`,
+  `crs_prefix`, `valid_orientation` and `picture_unreadable`. The kit writes none. A `_kit` name
   that starts with an underscore can change in any release.
 - `crs_prefix` returns the prefix as the packet has it: a pattern needs `re.escape` around it.
 - HEIC: add `pillow-heif` to the manifest (pinned in the `test` group) and call
@@ -267,7 +276,7 @@ More: https://marzab.github.io/ha-integration-kit/backend/imaging/
   `video_transcode_failed`.
 - `still_image_time` never raises: `None` means no hero frame was found, never an error.
 - A transcode's MP4 sits in a file named `.jpg`: the caller sets `video/mp4`.
-- Use `transcode_tier` with a `TIERS` preset (`preview`, `full`); a one-off size goes to
+- Use `transcode_tier` with a `TIERS` preset (`540p`, `720p`, `1080p`); another size goes to
   `transcode`.
 - `motion` takes exactly one of `fps` (a loop) or `count` (a filmstrip). A `Motion` is a frame
   sequence, never a container (GIF, MJPEG).
@@ -348,7 +357,8 @@ More: https://marzab.github.io/ha-integration-kit/backend/utilities/#errors-user
   entry_folders=..., stores=..., kept=...)`.
 - An entry's own Store keys and `.cache/<domain>/` folders go with it; `.cache/<domain>/`, `stores`
   and the grants go with the last entry (ignored discoveries do not count).
-- A database of people's records is `kept`: never removed, even inside `.cache/<domain>/`.
+- A database of people's records is in `data_folder(hass, DOMAIN)` (`.storage/<domain>/`) and `kept`:
+  never removed.
 - Pass a Store saved with `async_delay_save` as the object, not its key, or its pending save writes
   the file again.
 - Nothing outside `.storage/<domain>.*` and `.cache/<domain>/` is removed; anything else, and a
@@ -363,7 +373,8 @@ More: https://marzab.github.io/ha-integration-kit/backend/utilities/#when-the-in
 - `__init__.py` defines `PANEL = Panel(domain=DOMAIN, element=..., title=..., icon=...)`;
   `async_setup_entry` runs `async_serve_frontend(hass, PANEL)`, then `async_register_panel`.
 - The panel stays registered across a reload: `async_remove_panel` goes in `async_remove_entry`
-  (or where the panel is turned off), not in `async_unload_entry`.
+  (or where the panel is turned off), not in `async_unload_entry`. Disabling the integration
+  removes it without any code: `async_register_panel` watches for it.
 - `Panel.url_path` changes the panel's URL (default: the domain); `PANEL_PATH` in `mise.toml`
   then tells `mise run dev:panel` the same path.
 - `Panel.config` reaches the element as `this.panel.config`, next to the `version` the kit adds.
@@ -379,6 +390,9 @@ More: https://marzab.github.io/ha-integration-kit/backend/utilities/#when-the-in
   caught and shown with `this.showError(err)`.
 - Live updates use `this.subscribe<T>(msg, onData)` in `firstHass()`, not
   `hass.connection.subscribeMessage`: it follows the panel on and off the page, one per message.
+- The address changes only through `this.navigate(path, replace?)`. What it says is shown from
+  `addressChanged(address)`, called at the start and on each change; not from `route`, which does
+  not change with the query. `this.address` is `null` on another page's address.
 - Styles are `` static styles = [KitPanel.styles, css`...`] ``. Dates and texts take `this.loc`
   and `this.language`.
 - Home Assistant's `ha-*` elements other than the kit's are loaded only where its own pages need
@@ -389,10 +403,29 @@ More: https://marzab.github.io/ha-integration-kit/backend/utilities/#when-the-in
 
 More: https://marzab.github.io/ha-integration-kit/frontend/panel/
 
+## Phones
+
+- `static fill = true`: the panel fills the window and scrolls inside itself, for one with a bar at
+  the bottom (`renderBottom()`). Not a height, `100dvh`, negative margins or `overscroll-behavior` by hand.
+- Bars in a `render()` of its own have `var(--kit-inset-bottom, 0px)` (`-top`, `-left`, `-right`) in their
+  padding, not `--safe-area-inset-*`, which count twice in a panel that does not fill the screen.
+- A dialog is an `ha-adaptive-dialog` (a bottom sheet on a phone), a long form an `ha-dialog`. A sheet
+  is not built by hand. On `closed` set the bound `open` back to `false`.
+- A `KitPanel` keeps its sheets, dialogs and bars above the phone's keyboard; another element does
+  with `new KeyboardController(this)`. A native field's text is at least
+  16px, or Safari on iOS can zoom in.
+- `swipeRow(row, actions)` for actions beside a list's row, in a `repeat()` with a key: with `map()` an
+  open row can end up over another item. The same actions are in a menu too.
+- `hold(ev, { onHold })` from `./kit/hold.js`, on `pointerdown`, for a long press, with `-webkit-touch-callout: none` and
+  `user-select: none` on what is held. Not a timer of your own, nor `contextmenu` alone: iOS has none.
+
+More: https://marzab.github.io/ha-integration-kit/frontend/phones/
+
 ## Frontend utilities
 
 - The kit's `ha-*` elements: `button`, `icon-button`, `switch`, `checkbox`, `slider`, `input`,
-  `select`, `dropdown(-item)`, `tab-group(-tab)`, `dialog(-footer)`, `split-panel`, `tooltip`.
+  `select`, `dropdown(-item)`, `tab-group(-tab)`, `dialog(-footer)`,
+  `adaptive-dialog`, `bottom-sheet`, `split-panel`, `tooltip`.
 - A kit `ha-*` element is imported from `./kit/ha/<name>.js` without `ha-`: `<ha-button>` from
   `./kit/ha/button.js`. Use it where the kit has one.
 - Every other element is Web Awesome's (`<wa-select>`), imported one by one from
@@ -426,6 +459,8 @@ More: https://marzab.github.io/ha-integration-kit/frontend/panel/
   `firstDay` for `weekStart`, the order for `formatDateNumeric`).
 - Texts go through `translator()` from `i18n.ts`: English is the fallback for each key, and plural
   forms are keys (`clicks_one`, `clicks_few`, ...).
+- A file is sent with `upload(hass, path, fileOrForm)` from `upload.ts`, not `fetchWithAuth`: its
+  `UploadError` has a `message` to show and `why` (`lost`, `refused`, `blocked`).
 - An empty `wa-input`'s `value` is `null`: read field events with `valueOf(ev)` (gives `""`) and
   `checkedOf(ev)` from `fields.ts`.
 - Each `frontend/src/*.ts` is built into a module of its own: shared code goes in a subfolder
@@ -472,7 +507,7 @@ More: https://marzab.github.io/ha-integration-kit/tasks/
 ## The dev Home Assistant
 
 - The dev Home Assistant (`.dev/`, Docker from `tools/kit/compose.yaml`) is the only one the tasks
-  touch. Hosts get the integration through their own tooling.
+  touch.
 - `mise run dev:install` adds the integration through its config flow, with the answers in
   `tools/dev-flow.json`.
 - Users: dev/dev (owner, admin) and user/user (not an admin, `person.user`). `--user user` works on
@@ -503,16 +538,14 @@ More: https://marzab.github.io/ha-integration-kit/dev/
   `translations/en.json` (`check_flow_translations`, autouse), or the test fails.
 - `hass_config_dir` is a temporary folder per test: what the integration writes with
   `hass.config.path()` stays out of the repository.
-- Tests cover behaviour at public boundaries (the config flow, entities, actions, WebSocket
-  commands, views), not internals.
-- Near-identical tests are one parametrized table. No test exists just for coverage.
-- Only external I/O is mocked. Tests use no network and no sleeping.
-- A bug fix starts with a failing test.
 - A test that runs over 30 seconds fails (pytest-timeout).
 - pytest runs asyncio in debug mode: a blocking call or a slow callback in the event loop is
   reported. The fix is `hass.async_add_executor_job`, not silencing it.
 - Kit tests check brand images, translations (same keys and placeholders in every language),
   translated exceptions and repair issues, actions in `services.yaml` and `hacs.json`'s minimum.
+- `uv.lock` has the package versions Home Assistant fixes: `mise run kit:lock` writes them into
+  `pyproject.toml` (`constraint-dependencies`, not edited by hand) and locks. After adding a
+  requirement run it instead of `uv lock`; `-- --upgrade` takes newer versions of the others.
 - `mise run kit:ha -- <version> [--min <version>]` moves the tests and the dev Home Assistant.
 
 More: https://marzab.github.io/ha-integration-kit/testing/
@@ -525,7 +558,7 @@ More: https://marzab.github.io/ha-integration-kit/testing/
   `scorecard`, `windows` (the last two off by default). `hacs`, `codeql` and
   `dependency_review` run on pushes to `main`, and on pull requests only when `pull_request`
   names them.
-- `mise run release <target>` is the only way the version changes. It starts on the default
+- `mise run release <version>` is the only way the version changes. It starts on the default
   branch, up to date with origin, and needs the `## X.Y.Z` section in `CHANGELOG.md`.
 - `release`:
   - `tag` and `github` push the commit and the tag;

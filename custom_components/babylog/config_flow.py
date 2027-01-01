@@ -42,7 +42,7 @@ BABY_AUTO = "auto"
 
 
 class BabyLogConfigFlow(ConfigFlow, domain=DOMAIN):
-    VERSION = 1
+    VERSION = 2  # 2: the files are in .storage/ (moving.py)
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:

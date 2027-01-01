@@ -1,27 +1,28 @@
-// Journal tab: entries newest first, grouped by day, with an add box on top and filter chips:
+// Journal tab: entries newest first, grouped by day, with an Add button and filter chips on top:
 // notes and photos by default, or all entries, or one kind. Infinite scroll to the oldest entry.
-// Drawing, adding, editing and deleting are <junior-journal>'s (journal.ts); this tab pages
+// <junior-journal> draws them, <junior-entry-sheet> adds, edits and deletes; this tab pages
 // through babylog/entries (pages of 50, `next` cursor) and reloads after a change.
 
+import { mdiFormatListBulleted, mdiPlus } from "@mdi/js";
 import { css, html, nothing, type TemplateResult } from "lit";
 
 import "../kit/ha/button.js";
-import { baseStyles, C, errMsg, JuniorTab, spinner } from "./common.js";
-import type { EntryRequest } from "./entry-open.js";
+import { baseStyles, errMsg, ICON, icon, JuniorTab, largeText, spinner } from "./common.js";
+import { openAdd, type AddRequest, type EntryRequest } from "./entry-open.js";
 import "./entry-sheet.js";
 import type { JuniorEntrySheet } from "./entry-sheet.js";
 import "./journal.js";
 import type { EntriesPage, Entry, EntryKind } from "./types.js";
 
 const PAGE = 50;
-export const FILTERS: { id: string; label: string; kinds: EntryKind[] | null; color?: string }[] = [
-  { id: "journal", label: "Notes & photos", kinds: ["comment", "photo"], color: C.note },
-  { id: "all", label: "All", kinds: null },
-  { id: "notes", label: "Notes", kinds: ["comment"], color: C.note },
-  { id: "sleep", label: "Sleep", kinds: ["sleep"], color: C.sleep },
-  { id: "feeds", label: "Feeds", kinds: ["feeding", "bottle"], color: C.bottle },
-  { id: "diapers", label: "Diapers", kinds: ["diaper"], color: C.wet },
-  { id: "photos", label: "Photos", kinds: ["photo"], color: C.photo },
+export const FILTERS: { id: string; label: string; kinds: EntryKind[] | null; icon: string }[] = [
+  { id: "journal", label: "Notes, photos", kinds: ["comment", "photo"], icon: ICON.comment },
+  { id: "all", label: "All", kinds: null, icon: mdiFormatListBulleted },
+  { id: "sleep", label: "Sleep", kinds: ["sleep"], icon: ICON.sleep },
+  { id: "feeds", label: "Feeds", kinds: ["feeding", "bottle"], icon: ICON.bottle },
+  { id: "diapers", label: "Diapers", kinds: ["diaper"], icon: ICON.diaper },
+  { id: "notes", label: "Notes", kinds: ["comment"], icon: ICON.comment },
+  { id: "photos", label: "Photos", kinds: ["photo"], icon: ICON.photo },
 ];
 let FILTER = "journal"; // notes and photos first; kept while the panel is open
 
@@ -40,7 +41,7 @@ export class JournalTab extends JuniorTab {
     this.addEventListener("journal-changed", () => this.refresh());
     this.addEventListener("entry-edit", (ev) => {
       this._sheetEl.ctx = this.ctx;
-      this._sheetEl.open((ev as CustomEvent<EntryRequest>).detail);
+      this._sheetEl.open((ev as CustomEvent<EntryRequest | AddRequest>).detail);
     });
   }
 
@@ -151,82 +152,70 @@ export class JournalTab extends JuniorTab {
   render() {
     if (!this.ctx) return nothing;
     this._sheetEl.ctx = this.ctx;
+    const large = largeText(this.ctx);
+    for (const el of [this, this._sheetEl]) el.toggleAttribute("large-text", large);
     const empty = this._entries
       ? FILTER === "all"
-        ? "Nothing logged yet. Add the first entry above, or log in the Junior app."
+        ? "Nothing logged yet. Add the first entry here, or log in the Junior app."
         : FILTER === "journal"
-          ? "No notes or photos yet. Write one above, or drop photos here."
+          ? "No notes or photos yet. Add the first one, or drop photos here."
           : "Nothing of this kind logged yet."
       : "";
-    return html`<div class="card journal">
-      <div class="head"><h2>Journal</h2>
-        <div class="filters">${FILTERS.map(
-          (f) => html`<button class="filter${f.id === FILTER ? " on" : ""}" data-filter=${f.id} style="--c:${f.color ?? "var(--primary-color)"}"
-            @click=${() => this._filter(f.id)}>${f.color ? html`<i></i>` : nothing}${f.label}</button>`,
-        )}</div>
-      </div>
-      <junior-journal .ctx=${this.ctx} .options=${{ add: true, groups: true, link: true, empty }} .entries=${this._entries ?? []}></junior-journal>
+    return html`<div class="journal">
+      <div class="chips" role="group" aria-label="Show">${FILTERS.map(
+        (f) => html`<button class="chip${f.id === FILTER ? " on" : ""}" data-filter=${f.id} aria-pressed=${String(f.id === FILTER)}
+          @click=${() => this._filter(f.id)}>${icon(f.icon)}${f.label}</button>`,
+      )}</div>
+      <junior-journal ?large-text=${large} .ctx=${this.ctx} .options=${{ add: true, groups: true, link: true, empty }} .entries=${this._entries ?? []}></junior-journal>
       <div class="foot">${this._foot()}</div>
-    </div>${this._sheetEl}`;
+    </div>
+    <button class="fab" @click=${() => openAdd(this)}>${icon(mdiPlus)}Add</button>${this._sheetEl}`;
   }
 
   static styles = [
     baseStyles,
     css`
       .journal {
-        max-width: 760px;
+        max-width: 640px;
         margin: 0 auto;
-        padding: 16px 20px 8px;
+        padding-bottom: 80px; /* the Add button floats over the end */
       }
-      .filters {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
+      .chips {
+        margin-bottom: 14px;
       }
-      .filter {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        border: 1px solid var(--divider-color);
-        background: none;
-        color: var(--primary-text-color);
-        font: inherit;
-        font-size: 13px;
-        border-radius: 16px;
-        padding: 3px 11px;
-        cursor: pointer;
-      }
-      .filter i {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        background: var(--c);
-      }
-      .filter.on {
-        border-color: var(--c);
-        background: color-mix(in srgb, var(--c) 16%, transparent);
-        font-weight: 500;
+      .empty {
+        text-align: center;
       }
       .foot {
         text-align: center;
-        padding: 8px 0 12px;
-        font-size: 13px;
+        padding: 0 0 12px;
+        font-size: var(--f2);
         color: var(--secondary-text-color);
         min-height: 20px;
-      }
-      .end::before,
-      .end::after {
-        content: "—";
-        margin: 0 8px;
-        opacity: 0.5;
       }
       .err {
         color: var(--error-color, #db4437);
       }
-      @media (max-width: 480px) {
-        .journal {
-          padding: 12px 12px 6px;
-        }
+      /* As Home Assistant's own add buttons (Settings > Automations). */
+      .fab {
+        position: fixed;
+        right: calc(16px + var(--safe-area-inset-right, env(safe-area-inset-right, 0px)));
+        bottom: calc(16px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+        z-index: 4;
+        height: 56px;
+        padding: 0 22px 0 16px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        border: 0;
+        border-radius: 16px;
+        background: var(--primary-color);
+        color: var(--text-primary-color, white);
+        font: inherit;
+        font-size: var(--f2);
+        font-weight: 500;
+        box-shadow: 0 3px 8px rgba(0, 0, 0, 0.35);
+        cursor: pointer;
       }
     `,
   ];
